@@ -318,8 +318,8 @@ function(check_submodules_present)
         endif()
     endforeach()
 endfunction()
-if (EXISTS "${PROJECT_SOURCE_DIR}/.git/objects")
-    # only check submodules when source is obtained via Git
+if (EXISTS "${PROJECT_SOURCE_DIR}/.git/objects" AND NOT EMSCRIPTEN)
+    # only check submodules when source is obtained via Git; a browser build needs a few of them
     check_submodules_present()
 endif()
 
@@ -390,7 +390,9 @@ set(CMAKE_VISIBILITY_INLINES_HIDDEN NO)
 # set up output paths for executable binaries
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin/$<CONFIG>)
 
-if (ENABLE_LIBRETRO)
+# In the browser the core is linked into one module with its frontend: position independent code
+# would only make every access to a global variable slower.
+if (ENABLE_LIBRETRO AND NOT EMSCRIPTEN)
   set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 endif()
 

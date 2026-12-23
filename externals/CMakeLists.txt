@@ -550,3 +550,10 @@ if(NOT USE_SYSTEM_XXHASH)
         message(STATUS "Disabling SIMD for xxHash")
     endif()
 endif()
+
+# robin-map comes with dynarmic, which is only built where it has a code generator.
+if (NOT TARGET tsl::robin_map AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/robin-map/include")
+    add_library(robin_map INTERFACE)
+    target_include_directories(robin_map INTERFACE ./robin-map/include)
+    add_library(tsl::robin_map ALIAS robin_map)
+endif()

@@ -83,6 +83,22 @@ if(ANDROID)
   target_link_libraries(citra_libretro PRIVATE log)
 endif()
 
+if(EMSCRIPTEN)
+  # A page draws with WebGL 2, which is OpenGL ES 3.0.
+  target_compile_definitions(citra_libretro_common PRIVATE USING_GLES)
+  target_compile_definitions(citra_libretro PRIVATE USING_GLES)
+
+  # The frontend is linked with the core, so what the core needs goes with it: one archive with
+  # every library in it.
+  add_library(azahar_libretro_web STATIC)
+  foreach(part citra_libretro citra_libretro_common citra_common citra_core video_core audio_core
+               network input_common boost_serialization boost_iostreams cryptopp enet faad2 fmt glad
+               inih libzstd_static lodepng microtar SoundTouch teakra xxhash zstd_seekable)
+    target_sources(azahar_libretro_web PRIVATE $<TARGET_OBJECTS:${part}>)
+  endforeach()
+  set_target_properties(azahar_libretro_web PROPERTIES LINKER_LANGUAGE CXX)
+endif()
+
 if(MINGW)
   target_link_libraries(citra_libretro PRIVATE crypt32)
 endif()

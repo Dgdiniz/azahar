@@ -8,6 +8,13 @@
 
 namespace OpenGL {
 
+#ifdef __EMSCRIPTEN__
+// OpenGL ES 3.0 has no texture buffers: the lookup tables are in ordinary textures.
+constexpr GLenum LUT_TARGET = GL_TEXTURE_2D;
+#else
+constexpr GLenum LUT_TARGET = GL_TEXTURE_BUFFER;
+#endif
+
 OpenGLState OpenGLState::cur_state;
 
 OpenGLState::OpenGLState() {
@@ -234,20 +241,20 @@ void OpenGLState::Apply() const {
     // Texture buffer LUTs
     if (texture_buffer_lut_lf.texture_buffer != cur_state.texture_buffer_lut_lf.texture_buffer) {
         glActiveTexture(TextureUnits::TextureBufferLUT_LF.Enum());
-        glBindTexture(GL_TEXTURE_BUFFER, texture_buffer_lut_lf.texture_buffer);
+        glBindTexture(LUT_TARGET, texture_buffer_lut_lf.texture_buffer);
     }
 
     // Texture buffer LUTs
     if (texture_buffer_lut_rg.texture_buffer != cur_state.texture_buffer_lut_rg.texture_buffer) {
         glActiveTexture(TextureUnits::TextureBufferLUT_RG.Enum());
-        glBindTexture(GL_TEXTURE_BUFFER, texture_buffer_lut_rg.texture_buffer);
+        glBindTexture(LUT_TARGET, texture_buffer_lut_rg.texture_buffer);
     }
 
     // Texture buffer LUTs
     if (texture_buffer_lut_rgba.texture_buffer !=
         cur_state.texture_buffer_lut_rgba.texture_buffer) {
         glActiveTexture(TextureUnits::TextureBufferLUT_RGBA.Enum());
-        glBindTexture(GL_TEXTURE_BUFFER, texture_buffer_lut_rgba.texture_buffer);
+        glBindTexture(LUT_TARGET, texture_buffer_lut_rgba.texture_buffer);
     }
 
     // Color buffer
@@ -256,6 +263,7 @@ void OpenGLState::Apply() const {
         glBindTexture(GL_TEXTURE_2D, color_buffer.texture_2d);
     }
 
+#ifndef __EMSCRIPTEN__
     // Shadow Images
     if (image_shadow_buffer != cur_state.image_shadow_buffer) {
         glBindImageTexture(ImageUnits::ShadowBuffer, image_shadow_buffer, 0, GL_FALSE, 0,
@@ -291,6 +299,7 @@ void OpenGLState::Apply() const {
         glBindImageTexture(ImageUnits::ShadowTextureNZ, image_shadow_texture_nz, 0, GL_FALSE, 0,
                            GL_READ_ONLY, GL_R32UI);
     }
+#endif
 
     // Framebuffer
     if (draw.read_framebuffer != cur_state.draw.read_framebuffer) {

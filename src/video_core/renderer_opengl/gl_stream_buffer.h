@@ -5,6 +5,9 @@
 #pragma once
 
 #include <tuple>
+#ifdef __EMSCRIPTEN__
+#include <vector>
+#endif
 #include "video_core/renderer_opengl/gl_resource_manager.h"
 
 namespace OpenGL {
@@ -36,6 +39,10 @@ private:
     OGLBuffer gl_buffer;
     GLenum gl_target;
 
+#ifdef __EMSCRIPTEN__
+    // What is written waits here for its upload: WebGL 2 maps no buffers.
+    std::vector<u8> staging;
+#endif
     bool coherent = false;
     bool persistent = false;
 

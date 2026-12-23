@@ -853,7 +853,7 @@ void FragmentModule::WriteFog() {
     // Generate clamped fog factor from LUT for given fog index
     out += "float fog_i = clamp(floor(fog_index), 0.0, 127.0);\n"
            "medp float fog_f = fog_index - fog_i;\n"
-           "medp vec2 fog_lut_entry = texelFetch(texture_buffer_lut_lf, int(fog_i) + "
+           "medp vec2 fog_lut_entry = FetchLut(texture_buffer_lut_lf, int(fog_i) + "
            "fog_lut_offset).rg;\n"
            "medp float fog_factor = fog_lut_entry.r + fog_lut_entry.g * fog_f;\n"
            "fog_factor = clamp(fog_factor, 0.0, 1.0);\n";
@@ -1102,7 +1102,7 @@ float ProcTexLookupLUT(int offset, float coord) {
     float index_i = clamp(floor(coord), 0.0, 127.0);
     float index_f = coord - index_i; // fract() cannot be used here because 128.0 needs to be
                                      // extracted as index_i = 127.0 and index_f = 1.0
-    vec2 entry = texelFetch(texture_buffer_lut_rg, int(index_i) + offset).rg;
+    vec2 entry = FetchLut(texture_buffer_lut_rg, int(index_i) + offset).rg;
     return clamp(entry.r + entry.g * index_f, 0.0, 1.0);
 }
     )";
@@ -1163,16 +1163,16 @@ float ProcTexNoiseCoef(vec2 x) {
     case ProcTexFilter::LinearMipmapNearest:
         out += "int lut_index_i = int(lut_coord) + lut_offset;\n";
         out += "float lut_index_f = fract(lut_coord);\n";
-        out += "return texelFetch(texture_buffer_lut_rgba, lut_index_i + "
+        out += "return FetchLut(texture_buffer_lut_rgba, lut_index_i + "
                "proctex_lut_offset) + "
                "lut_index_f * "
-               "texelFetch(texture_buffer_lut_rgba, lut_index_i + proctex_diff_lut_offset);\n";
+               "FetchLut(texture_buffer_lut_rgba, lut_index_i + proctex_diff_lut_offset);\n";
         break;
     case ProcTexFilter::Nearest:
     case ProcTexFilter::NearestMipmapLinear:
     case ProcTexFilter::NearestMipmapNearest:
         out += "lut_coord += float(lut_offset);\n";
-        out += "return texelFetch(texture_buffer_lut_rgba, int(round(lut_coord)) + "
+        out += "return FetchLut(texture_buffer_lut_rgba, int(round(lut_coord)) + "
                "proctex_lut_offset);\n";
         break;
     }
@@ -1352,7 +1352,8 @@ void FragmentModule::DefineBindingsVK() {
     out += FSUniformBlockDef;
     out += "layout(set = 0, binding = 3) uniform samplerBuffer texture_buffer_lut_lf;\n";
     out += "layout(set = 0, binding = 4) uniform samplerBuffer texture_buffer_lut_rg;\n";
-    out += "layout(set = 0, binding = 5) uniform samplerBuffer texture_buffer_lut_rgba;\n\n";
+    out += "layout(set = 0, binding = 5) uniform samplerBuffer texture_buffer_lut_rgba;\n";
+    out += "#define FetchLut texelFetch\n\n";
 
     // Texture samplers
     const auto texture_type = config.texture.texture0_type.Value();
@@ -1390,9 +1391,19 @@ void FragmentModule::DefineBindingsVK() {
 void FragmentModule::DefineBindingsGL() {
     // Uniform and texture buffers
     out += FSUniformBlockDef;
+#ifdef __EMSCRIPTEN__
+    // OpenGL ES 3.0 has no texture buffers: the tables are in textures of 1024 texels a row.
+    out += "layout(binding = 3) uniform highp sampler2D texture_buffer_lut_lf;\n";
+    out += "layout(binding = 4) uniform highp sampler2D texture_buffer_lut_rg;\n";
+    out += "layout(binding = 5) uniform highp sampler2D texture_buffer_lut_rgba;\n";
+    out += "#define FetchLut(lut, index) "
+           "texelFetch(lut, ivec2((index) & 1023, (index) >> 10), 0)\n\n";
+#else
     out += "layout(binding = 3) uniform samplerBuffer texture_buffer_lut_lf;\n";
     out += "layout(binding = 4) uniform samplerBuffer texture_buffer_lut_rg;\n";
-    out += "layout(binding = 5) uniform samplerBuffer texture_buffer_lut_rgba;\n\n";
+    out += "layout(binding = 5) uniform samplerBuffer texture_buffer_lut_rgba;\n";
+    out += "#define FetchLut texelFetch\n\n";
+#endif
 
     // Texture samplers
     const auto texture_type = config.texture.texture0_type.Value();
@@ -1466,7 +1477,7 @@ void FragmentModule::DefineLightingHelpers() {
 
     out += R"(
 float LookupLightingLUT(int lut_index, int index, float delta) {
-    vec2 entry = texelFetch(texture_buffer_lut_lf, lighting_lut_offset[lut_index >> 2][lut_index & 3] + index).rg;
+    vec2 entry = FetchLut(texture_buffer_lut_lf, lighting_lut_offset[lut_index >> 2][lut_index & 3] + index).rg;
     return entry.r + entry.g * delta;
 }
 

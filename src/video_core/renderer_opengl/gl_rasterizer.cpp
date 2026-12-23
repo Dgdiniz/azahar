@@ -30,10 +30,25 @@ using VideoCore::SurfaceType;
 using namespace Common::Literals;
 using namespace Pica::Shader::Generator;
 
+#ifdef __EMSCRIPTEN__
+// Each upload gives the buffer new storage in the browser (see OGLStreamBuffer), so these are the
+// largest single uploads, not the room of a whole frame.
+constexpr std::size_t VERTEX_BUFFER_SIZE = 2_MiB;
+constexpr std::size_t INDEX_BUFFER_SIZE = 256_KiB;
+constexpr std::size_t UNIFORM_BUFFER_SIZE = 256_KiB;
+#else
 constexpr std::size_t VERTEX_BUFFER_SIZE = 16_MiB;
 constexpr std::size_t INDEX_BUFFER_SIZE = 2_MiB;
 constexpr std::size_t UNIFORM_BUFFER_SIZE = 8_MiB;
+#endif
 constexpr std::size_t TEXTURE_BUFFER_SIZE = 2_MiB;
+
+#ifdef __EMSCRIPTEN__
+// The tables' textures: rows of RG32F, or half as many rows of RGBA32F over the same bytes. The
+// width is written in FetchLut, in the fragment program.
+constexpr GLsizei LUT_TEXTURE_WIDTH = 1024;
+constexpr GLsizei LUT_TEXTURE_HEIGHT = 64;
+#endif
 
 GLenum MakePrimitiveMode(Pica::PipelineRegs::TriangleTopology topology) {
     switch (topology) {
@@ -67,6 +82,10 @@ GLenum MakeAttributeType(Pica::PipelineRegs::VertexAttributeFormat format) {
 [[nodiscard]] GLsizeiptr TextureBufferSize(const Driver& driver, bool is_lf) {
     // Use the smallest texel size from the texel views
     // which corresponds to GL_RG32F
+#ifdef __EMSCRIPTEN__
+    // OpenGL ES 3.0 has no texture buffers: the tables are in textures of 1024 texels a row.
+    return static_cast<GLsizeiptr>(LUT_TEXTURE_WIDTH) * LUT_TEXTURE_HEIGHT * sizeof(Common::Vec2f);
+#endif
     GLint max_texel_buffer_size;
     glGetIntegerv(GL_MAX_TEXTURE_BUFFER_SIZE, &max_texel_buffer_size);
     GLsizeiptr candidate = std::min<GLsizeiptr>(max_texel_buffer_size * 8ULL, TEXTURE_BUFFER_SIZE);
@@ -151,12 +170,26 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
     state.texture_buffer_lut_rg.texture_buffer = texture_buffer_lut_rg.handle;
     state.texture_buffer_lut_rgba.texture_buffer = texture_buffer_lut_rgba.handle;
     state.Apply();
+#ifdef __EMSCRIPTEN__
+    const auto init_lut = [](GLenum unit, GLenum internal_format, GLsizei height) {
+        glActiveTexture(unit);
+        glTexStorage2D(GL_TEXTURE_2D, 1, internal_format, LUT_TEXTURE_WIDTH, height);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    };
+    init_lut(TextureUnits::TextureBufferLUT_LF.Enum(), GL_RG32F, LUT_TEXTURE_HEIGHT);
+    init_lut(TextureUnits::TextureBufferLUT_RG.Enum(), GL_RG32F, LUT_TEXTURE_HEIGHT);
+    init_lut(TextureUnits::TextureBufferLUT_RGBA.Enum(), GL_RGBA32F, LUT_TEXTURE_HEIGHT / 2);
+#else
     glActiveTexture(TextureUnits::TextureBufferLUT_LF.Enum());
     glTexBuffer(GL_TEXTURE_BUFFER, GL_RG32F, texture_lf_buffer.GetHandle());
     glActiveTexture(TextureUnits::TextureBufferLUT_RG.Enum());
     glTexBuffer(GL_TEXTURE_BUFFER, GL_RG32F, texture_buffer.GetHandle());
     glActiveTexture(TextureUnits::TextureBufferLUT_RGBA.Enum());
     glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA32F, texture_buffer.GetHandle());
+#endif
 
     // Bind index buffer for hardware shader path
     state.draw.vertex_array = hw_vao.handle;
@@ -165,10 +198,12 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
 
     glEnable(GL_BLEND);
 
+#ifndef __EMSCRIPTEN__
     // GL_MULTISAMPLE is enabled by default by the OpenGL spec
     // Enable per-sample shading by default
     state.multisample.sample_shading = GL_TRUE;
     glMinSampleShading(1.0f);
+#endif
 }
 
 RasterizerOpenGL::~RasterizerOpenGL() = default;
@@ -534,6 +569,30 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
             memory.GetPhysicalPointer(regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
                                       regs.pipeline.index_array.offset);
         std::tie(buffer_ptr, buffer_offset, std::ignore) = index_buffer.Map(index_buffer_size, 4);
+#ifdef __EMSCRIPTEN__
+        // OpenGL ES 3.0 draws without a base vertex: the indices themselves start from the first
+        // vertex uploaded.
+        const u32 min_index = vertex_array_info.vs_input_index_min;
+        if (min_index == 0) {
+            std::memcpy(buffer_ptr, index_data, index_buffer_size);
+        } else if (index_u16) {
+            const auto* src = reinterpret_cast<const u16*>(index_data);
+            auto* dst = reinterpret_cast<u16*>(buffer_ptr);
+            for (u32 i = 0; i < regs.pipeline.num_vertices; i++) {
+                dst[i] = static_cast<u16>(src[i] - min_index);
+            }
+        } else {
+            for (u32 i = 0; i < regs.pipeline.num_vertices; i++) {
+                buffer_ptr[i] = static_cast<u8>(index_data[i] - min_index);
+            }
+        }
+        index_buffer.Unmap(index_buffer_size);
+
+        glDrawRangeElements(primitive_mode, 0, vertex_array_info.vs_input_index_max - min_index,
+                            regs.pipeline.num_vertices,
+                            index_u16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE,
+                            reinterpret_cast<const void*>(buffer_offset));
+#else
         std::memcpy(buffer_ptr, index_data, index_buffer_size);
         index_buffer.Unmap(index_buffer_size);
 
@@ -543,6 +602,7 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
                                       index_u16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE,
                                       reinterpret_cast<const void*>(buffer_offset),
                                       -static_cast<GLint>(vertex_array_info.vs_input_index_min));
+#endif
     } else {
         glDrawArrays(primitive_mode, 0, regs.pipeline.num_vertices);
     }
@@ -585,6 +645,13 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
     if (!framebuffer->color_id && framebuffer->shadow_rendering) {
         return true;
     }
+#ifdef __EMSCRIPTEN__
+    // A shadow map is written as an image, which OpenGL ES 3.0 does not have. The programs that
+    // read one take everything as lit.
+    if (shadow_rendering) {
+        return true;
+    }
+#endif
 
     const auto draw_rect = fb_helper.DrawRect();
     if (draw_rect.GetArea() == 0) {
@@ -689,10 +756,12 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
 
     vertex_batch.clear();
 
+#ifndef __EMSCRIPTEN__
     if (shadow_rendering) {
         glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT |
                         GL_TEXTURE_UPDATE_BARRIER_BIT | GL_FRAMEBUFFER_BARRIER_BIT);
     }
+#endif
 
     return succeeded;
 }
@@ -966,9 +1035,14 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
     }
 
     std::size_t bytes_used = 0;
+#ifdef __EMSCRIPTEN__
+    constexpr std::size_t row_bytes = LUT_TEXTURE_WIDTH * sizeof(Common::Vec2f);
+    const auto [buffer, offset, invalidate] = texture_lf_buffer.Map(max_size, row_bytes);
+#else
     glBindBuffer(GL_TEXTURE_BUFFER, texture_lf_buffer.GetHandle());
     const auto [buffer, offset, invalidate] =
         texture_lf_buffer.Map(max_size, sizeof(Common::Vec4f));
+#endif
 
     if (invalidate) {
         pica.lighting.lut_dirty = pica.lighting.LutAllDirty;
@@ -1003,6 +1077,16 @@ void RasterizerOpenGL::SyncAndUploadLUTsLF() {
         pica.fog.lut_dirty = false;
     }
 
+#ifdef __EMSCRIPTEN__
+    if (bytes_used > 0) {
+        const GLint y = static_cast<GLint>(offset / row_bytes);
+        const GLsizei rows = static_cast<GLsizei>((bytes_used + row_bytes - 1) / row_bytes);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glActiveTexture(TextureUnits::TextureBufferLUT_LF.Enum());
+        glBindTexture(GL_TEXTURE_2D, texture_buffer_lut_lf.handle);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, LUT_TEXTURE_WIDTH, rows, GL_RG, GL_FLOAT, buffer);
+    }
+#endif
     texture_lf_buffer.Unmap(bytes_used);
 }
 
@@ -1017,8 +1101,13 @@ void RasterizerOpenGL::SyncAndUploadLUTs() {
     }
 
     std::size_t bytes_used = 0;
+#ifdef __EMSCRIPTEN__
+    constexpr std::size_t row_bytes = LUT_TEXTURE_WIDTH * sizeof(Common::Vec4f);
+    const auto [buffer, offset, invalidate] = texture_buffer.Map(max_size, row_bytes);
+#else
     glBindBuffer(GL_TEXTURE_BUFFER, texture_buffer.GetHandle());
     const auto [buffer, offset, invalidate] = texture_buffer.Map(max_size, sizeof(Common::Vec4f));
+#endif
 
     if (invalidate) {
         pica.proctex.table_dirty = pica.proctex.TableAllDirty;
@@ -1076,6 +1165,24 @@ void RasterizerOpenGL::SyncAndUploadLUTs() {
 
     pica.proctex.table_dirty = 0;
 
+#ifdef __EMSCRIPTEN__
+    if (bytes_used > 0) {
+        // The same bytes in both textures: a row of RGBA32F is two rows of RG32F.
+        const GLint y_rgba = static_cast<GLint>(offset / row_bytes);
+        const GLint y_rg = y_rgba * 2;
+        const GLsizei rows_rgba = static_cast<GLsizei>((bytes_used + row_bytes - 1) / row_bytes);
+        const GLsizei rows_rg = rows_rgba * 2;
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glActiveTexture(TextureUnits::TextureBufferLUT_RG.Enum());
+        glBindTexture(GL_TEXTURE_2D, texture_buffer_lut_rg.handle);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y_rg, LUT_TEXTURE_WIDTH, rows_rg, GL_RG, GL_FLOAT,
+                        buffer);
+        glActiveTexture(TextureUnits::TextureBufferLUT_RGBA.Enum());
+        glBindTexture(GL_TEXTURE_2D, texture_buffer_lut_rgba.handle);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y_rgba, LUT_TEXTURE_WIDTH, rows_rgba, GL_RGBA,
+                        GL_FLOAT, buffer);
+    }
+#endif
     texture_buffer.Unmap(bytes_used);
 }
 

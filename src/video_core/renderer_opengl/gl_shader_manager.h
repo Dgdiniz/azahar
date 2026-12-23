@@ -56,6 +56,25 @@ public:
 
     u64 GetProgramID() const;
 
+#ifdef __EMSCRIPTEN__
+    /// What became of a program the browser was asked for
+    enum class ProgramState {
+        Pending, ///< The browser is still compiling it
+        Ready,   ///< It can draw
+        Refused, ///< The browser did not take it
+    };
+
+    /**
+     * Asks the browser for the program of the shaders in use, the first time they are used
+     * together, and says whether it can draw. Does not wait for the browser: a program takes it up
+     * to seconds, and the page would stand still meanwhile.
+     */
+    ProgramState PrepareProgram();
+
+    /// Starts a new frame, in which the programs still pending are asked about again.
+    void TickFrame();
+#endif
+
 private:
     Frontend::EmuWindow& emu_window;
     const Driver& driver;

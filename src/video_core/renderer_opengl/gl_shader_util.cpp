@@ -121,6 +121,60 @@ void ApplyBindings(GLuint program_id, std::span<const GLuint> shaders) {
 } // Anonymous namespace
 #endif
 
+namespace {
+
+/// Logs what the compiler said about a shader. Waits for it to be compiled.
+void LogCompileResult(GLuint shader_id, std::string_view debug_type, const std::string& debug_name,
+                      std::span<const GLchar* const> source) {
+    GLint result = GL_FALSE;
+    GLint info_log_length;
+    glGetShaderiv(shader_id, GL_COMPILE_STATUS, &result);
+    glGetShaderiv(shader_id, GL_INFO_LOG_LENGTH, &info_log_length);
+
+    if (info_log_length > 1) {
+        std::vector<char> shader_error(info_log_length);
+        glGetShaderInfoLog(shader_id, info_log_length, nullptr, &shader_error[0]);
+        if (result == GL_TRUE) {
+            LOG_DEBUG(Render_OpenGL, "Compile message for {} shader {}:\n{}", debug_type,
+                      debug_name, &shader_error[0]);
+        } else {
+            LOG_ERROR(Render_OpenGL, "Error compiling {} shader {}:\n{}", debug_type, debug_name,
+                      &shader_error[0]);
+            for (const GLchar* text : source) {
+                LOG_ERROR(Render_OpenGL, "Shader source code:\n{}", text);
+            }
+        }
+    } else if (result == GL_FALSE) {
+        LOG_ERROR(Render_OpenGL, "Error compiling {} shader {}:\nNo log produced.", debug_type,
+                  debug_name);
+    }
+}
+
+/// Logs what the linker said about a program, and returns whether it is linked. Waits for it.
+bool CheckLinkResult(GLuint program_id, const std::string& debug_name) {
+    GLint result = GL_FALSE;
+    GLint info_log_length;
+    glGetProgramiv(program_id, GL_LINK_STATUS, &result);
+    glGetProgramiv(program_id, GL_INFO_LOG_LENGTH, &info_log_length);
+
+    if (info_log_length > 1) {
+        std::vector<char> program_error(info_log_length);
+        glGetProgramInfoLog(program_id, info_log_length, nullptr, &program_error[0]);
+        if (result == GL_TRUE) {
+            LOG_DEBUG(Render_OpenGL, "Link message for shader {}:\n{}", debug_name,
+                      &program_error[0]);
+        } else {
+            LOG_ERROR(Render_OpenGL, "Error linking shader {}:\n{}", debug_name,
+                      &program_error[0]);
+        }
+    } else if (result == GL_FALSE) {
+        LOG_ERROR(Render_OpenGL, "Error linking shader {}: No log produced.", debug_name);
+    }
+    return result == GL_TRUE;
+}
+
+} // Anonymous namespace
+
 GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug_name) {
     std::string preamble;
 #ifdef __EMSCRIPTEN__
@@ -185,28 +239,58 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
     LOG_DEBUG(Render_OpenGL, "Compiling {} shader {}...", debug_type, debug_name);
     glCompileShader(shader_id);
 
-    GLint result = GL_FALSE;
-    GLint info_log_length;
-    glGetShaderiv(shader_id, GL_COMPILE_STATUS, &result);
-    glGetShaderiv(shader_id, GL_INFO_LOG_LENGTH, &info_log_length);
-
-    if (info_log_length > 1) {
-        std::vector<char> shader_error(info_log_length);
-        glGetShaderInfoLog(shader_id, info_log_length, nullptr, &shader_error[0]);
-        if (result == GL_TRUE) {
-            LOG_DEBUG(Render_OpenGL, "Compile message for {} shader {}:\n{}", debug_type,
-                      debug_name, &shader_error[0]);
-        } else {
-            LOG_ERROR(Render_OpenGL, "Error compiling {} shader {}:\n{}", debug_type, debug_name,
-                      &shader_error[0]);
-            LOG_ERROR(Render_OpenGL, "Shader source code:\n{}{}", src_arr[0], src_arr[1]);
-        }
-    } else if (result == GL_FALSE) {
-        LOG_ERROR(Render_OpenGL, "Error compiling {} shader {}:\nNo log produced.", debug_type,
-                  debug_name);
-    }
+#ifndef __EMSCRIPTEN__
+    // In a browser the question would wait for the answer: a program that does not link says why.
+    LogCompileResult(shader_id, debug_type, debug_name, src_arr);
+#endif
     return shader_id;
 }
+
+#ifdef __EMSCRIPTEN__
+
+GLuint RequestProgram(std::span<const GLuint> shaders) {
+    const GLuint program_id = glCreateProgram();
+    for (const GLuint shader : shaders) {
+        if (shader != 0) {
+            glAttachShader(program_id, shader);
+        }
+    }
+    glLinkProgram(program_id);
+    return program_id;
+}
+
+bool IsProgramReady(GLuint program_id) {
+    constexpr GLenum COMPLETION_STATUS_KHR = 0x91B1;
+    GLint done = GL_FALSE;
+    glGetProgramiv(program_id, COMPLETION_STATUS_KHR, &done);
+    return done == GL_TRUE;
+}
+
+bool FinishProgram(GLuint program_id, std::span<const GLuint> shaders,
+                   const std::string& debug_name) {
+    const bool linked = CheckLinkResult(program_id, debug_name);
+    if (linked) {
+        ApplyBindings(program_id, shaders);
+    }
+    for (const GLuint shader : shaders) {
+        if (shader == 0) {
+            continue;
+        }
+        if (!linked) {
+            LogCompileResult(shader, "a", debug_name, {});
+        }
+        glDetachShader(program_id, shader);
+    }
+    return linked;
+}
+
+GLuint LoadProgram(bool, std::span<const GLuint> shaders, const std::string& debug_name) {
+    const GLuint program_id = RequestProgram(shaders);
+    FinishProgram(program_id, shaders, debug_name);
+    return program_id;
+}
+
+#else
 
 GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
                    const std::string& debug_name) {
@@ -221,39 +305,15 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
         }
     }
 
-#ifndef __EMSCRIPTEN__
     if (separable_program) {
         glProgramParameteri(program_id, GL_PROGRAM_SEPARABLE, GL_TRUE);
     }
 
     glProgramParameteri(program_id, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
-#endif
     glLinkProgram(program_id);
 
     // Check the program
-    GLint result = GL_FALSE;
-    GLint info_log_length;
-    glGetProgramiv(program_id, GL_LINK_STATUS, &result);
-    glGetProgramiv(program_id, GL_INFO_LOG_LENGTH, &info_log_length);
-
-    if (info_log_length > 1) {
-        std::vector<char> program_error(info_log_length);
-        glGetProgramInfoLog(program_id, info_log_length, nullptr, &program_error[0]);
-        if (result == GL_TRUE) {
-            LOG_DEBUG(Render_OpenGL, "Link message for shader {}:\n{}", debug_name,
-                      &program_error[0]);
-        } else {
-            LOG_ERROR(Render_OpenGL, "Error linking shader {}:\n{}", debug_name, &program_error[0]);
-        }
-    } else if (result == GL_FALSE) {
-        LOG_ERROR(Render_OpenGL, "Error linking shader {}: No log produced.", debug_name);
-    }
-
-#ifdef __EMSCRIPTEN__
-    if (result == GL_TRUE) {
-        ApplyBindings(program_id, shaders);
-    }
-#endif
+    CheckLinkResult(program_id, debug_name);
 
     for (GLuint shader : shaders) {
         if (shader != 0) {
@@ -263,5 +323,7 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
 
     return program_id;
 }
+
+#endif
 
 } // namespace OpenGL

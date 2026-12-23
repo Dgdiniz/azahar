@@ -210,6 +210,11 @@ RasterizerOpenGL::~RasterizerOpenGL() = default;
 
 void RasterizerOpenGL::TickFrame() {
     res_cache.TickFrame();
+#ifdef __EMSCRIPTEN__
+    if (curr_shader_manager) {
+        curr_shader_manager->TickFrame();
+    }
+#endif
 }
 
 void RasterizerOpenGL::LoadDefaultDiskResources(
@@ -684,6 +689,22 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
 
     // Sync and bind the shader
     curr_shader_manager->UseFragmentShader(regs, user_config);
+    if (!accelerate) {
+        curr_shader_manager->UseTrivialVertexShader();
+        curr_shader_manager->UseTrivialGeometryShader();
+    }
+
+#ifdef __EMSCRIPTEN__
+    // A draw whose program the browser is still compiling is left out, as the Vulkan renderer does
+    // when it compiles shaders asynchronously. One whose program it refused is drawn again with its
+    // vertices worked out here, which takes another program.
+    using ProgramState = ShaderProgramManager::ProgramState;
+    if (const auto program_state = curr_shader_manager->PrepareProgram();
+        program_state != ProgramState::Ready) {
+        vertex_batch.clear();
+        return !accelerate || program_state == ProgramState::Pending;
+    }
+#endif
 
     // Sync the LUTs within the texture buffer
     SyncAndUploadLUTs();
@@ -718,8 +739,6 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
 
         state.draw.vertex_array = sw_vao.handle;
         state.draw.vertex_buffer = vertex_buffer.GetHandle();
-        curr_shader_manager->UseTrivialVertexShader();
-        curr_shader_manager->UseTrivialGeometryShader();
         curr_shader_manager->ApplyTo(state, accurate_mul);
         state.Apply();
 

@@ -27,4 +27,27 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
 GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
                    const std::string& debug_name);
 
+#ifdef __EMSCRIPTEN__
+/**
+ * Asks the browser for a program and does not wait for it: the browser compiles its shaders and
+ * links it beside the page.
+ * @param shaders ID of shaders to attach to the program
+ * @returns Handle of the program, to be asked about with IsProgramReady
+ */
+GLuint RequestProgram(std::span<const GLuint> shaders);
+
+/// Whether the browser is done with a requested program. Asked only of a browser with
+/// KHR_parallel_shader_compile; the answer changes between two tasks of the page, never within one.
+bool IsProgramReady(GLuint program_id);
+
+/**
+ * Makes a requested program usable. Waits for the browser when it is not done with it.
+ * @param shaders the shaders it was requested with
+ * @param debug_name debug name to show in logs
+ * @returns whether the browser took the program
+ */
+bool FinishProgram(GLuint program_id, std::span<const GLuint> shaders,
+                   const std::string& debug_name);
+#endif
+
 } // namespace OpenGL

@@ -3,6 +3,7 @@
 // Refer to the LICENSE.txt file included.
 
 #include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <set>
 #include <span>
@@ -17,6 +18,7 @@
 #include "video_core/renderer_opengl/gl_resource_manager.h"
 #include "video_core/renderer_opengl/gl_shader_disk_cache.h"
 #include "video_core/renderer_opengl/gl_shader_manager.h"
+#include "video_core/renderer_opengl/gl_shader_util.h"
 #include "video_core/renderer_opengl/gl_state.h"
 #include "video_core/shader/generator/glsl_fs_shader_gen.h"
 #include "video_core/shader/generator/glsl_shader_gen.h"
@@ -340,6 +342,25 @@ public:
     // Fragment shader of each register state, to prevent normalizing on every draw
     std::unordered_map<u64, std::pair<u64, GLuint>> reg_hash_to_fs;
     std::unordered_map<u64, OGLProgram> program_cache;
+#ifdef __EMSCRIPTEN__
+    /// A program the browser was asked for
+    struct RequestedProgram {
+        OGLProgram program;
+        ProgramState state = ProgramState::Pending;
+        std::chrono::steady_clock::time_point requested_at;
+        u64 asked_in_frame = 0;
+        u32 draws_left_out = 0;
+    };
+
+    /// The programs by the handles of their two shaders. Several configurations of the console give
+    /// the same shaders, and one program is enough for all of them.
+    std::unordered_map<u64, RequestedProgram> requested_programs;
+    u64 frame = 0;
+
+    RequestedProgram& CurrentProgram() {
+        return requested_programs[static_cast<u64>(current.vs) << 32 | current.fs];
+    }
+#endif
     OGLPipeline pipeline;
     ShaderDiskCache disk_cache;
 
@@ -465,6 +486,9 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
         state.draw.shader_program = 0;
         state.draw.program_pipeline = impl->pipeline.handle;
     } else {
+#ifdef __EMSCRIPTEN__
+        state.draw.shader_program = impl->CurrentProgram().program.handle;
+#else
         const u64 unique_identifier = impl->current.GetConfigHash();
         OGLProgram& cached_program = impl->program_cache[unique_identifier];
         if (cached_program.handle == 0) {
@@ -474,8 +498,54 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
             disk_cache.SaveDumpToFile(unique_identifier, cached_program.handle, accurate_mul);
         }
         state.draw.shader_program = cached_program.handle;
+#endif
     }
 }
+
+#ifdef __EMSCRIPTEN__
+ShaderProgramManager::ProgramState ShaderProgramManager::PrepareProgram() {
+    const std::array shaders{impl->current.vs, impl->current.fs};
+    auto& requested = impl->CurrentProgram();
+
+    if (requested.program.handle == 0) {
+        requested.program.handle = RequestProgram(shaders);
+        requested.requested_at = std::chrono::steady_clock::now();
+        requested.asked_in_frame = impl->frame;
+        if (driver.HasParallelShaderCompile()) {
+            requested.draws_left_out++;
+            return ProgramState::Pending;
+        }
+    }
+    if (requested.state != ProgramState::Pending) {
+        return requested.state;
+    }
+
+    if (driver.HasParallelShaderCompile()) {
+        // The answer is the same for a whole frame, and most draws of a scene share a program.
+        if (requested.asked_in_frame == impl->frame ||
+            (requested.asked_in_frame = impl->frame, !IsProgramReady(requested.program.handle))) {
+            requested.draws_left_out++;
+            return ProgramState::Pending;
+        }
+    }
+
+    const bool linked =
+        FinishProgram(requested.program.handle, shaders,
+                      fmt::format("of shaders {} and {}", impl->current.vs, impl->current.fs));
+    requested.state = linked ? ProgramState::Ready : ProgramState::Refused;
+    LOG_DEBUG(Render_OpenGL, "Program {} {} after {} ms, {} draws left out",
+              requested.program.handle, linked ? "ready" : "refused",
+              std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - requested.requested_at)
+                  .count(),
+              requested.draws_left_out);
+    return requested.state;
+}
+
+void ShaderProgramManager::TickFrame() {
+    impl->frame++;
+}
+#endif
 
 u64 ShaderProgramManager::GetProgramID() const {
     return impl->disk_cache.GetProgramID();

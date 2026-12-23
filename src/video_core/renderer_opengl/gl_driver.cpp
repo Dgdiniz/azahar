@@ -178,6 +178,8 @@ void Driver::CheckExtensionSupport() {
     GLAD_GL_EXT_clip_cull_distance =
         emscripten_webgl_enable_extension(context, "WEBGL_clip_cull_distance");
     stencil_texture = emscripten_webgl_enable_extension(context, "WEBGL_stencil_texturing");
+    parallel_shader_compile =
+        emscripten_webgl_enable_extension(context, "KHR_parallel_shader_compile");
 #else
     stencil_texture = true;
 #endif

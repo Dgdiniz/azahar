@@ -109,6 +109,12 @@ public:
         return stencil_texture;
     }
 
+    /// Returns true if the implementation compiles programs beside the thread that asks for them,
+    /// and can be asked whether one is ready
+    bool HasParallelShaderCompile() const {
+        return parallel_shader_compile;
+    }
+
     /// Returns true if the implementation supports geometry shaders
     bool HasGeometryShader() const {
         return geometry_shader;
@@ -163,6 +169,7 @@ private:
     bool arb_get_texture_sub_image{};
     bool clip_cull_distance{};
     bool geometry_shader{};
+    bool parallel_shader_compile{};
     bool stencil_texture{};
     bool ext_texture_compression_s3tc{};
     bool arb_texture_compression_bptc{};

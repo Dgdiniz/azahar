@@ -861,11 +861,11 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
     using ProgramState = ShaderProgramManager::ProgramState;
     bool in_two_steps = false;
     if (!accelerate) {
-        if (curr_shader_manager->PrepareProgram(false) != ProgramState::Ready) {
+        if (curr_shader_manager->PrepareProgram(true) != ProgramState::Ready) {
             vertex_batch.clear();
             return true;
         }
-    } else if (const auto program_state = curr_shader_manager->PrepareProgram(true);
+    } else if (const auto program_state = curr_shader_manager->PrepareProgram(false);
                program_state != ProgramState::Ready) {
         if (program_state == ProgramState::Refused) {
             return false;

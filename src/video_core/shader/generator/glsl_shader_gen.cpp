@@ -14,6 +14,7 @@ using VSOutputAttributes = Pica::RasterizerRegs::VSOutputAttributes;
 
 namespace Pica::Shader::Generator::GLSL {
 
+// clang-format off
 constexpr std::string_view VSPicaUniformBlockDef = R"(
 #ifdef VULKAN
 layout (set = 0, binding = 0, std140) uniform vs_pica_data {
@@ -22,11 +23,17 @@ layout (binding = 0, std140) uniform vs_pica_data {
 #endif
     uint b;
     uvec4 i[4];
-    vec4 f[96];
-} uniforms;
+)"
+#ifdef __EMSCRIPTEN__
+R"(    vec4 f[128];
+)"
+#else
+R"(    vec4 f[96];
+)"
+#endif
+R"(} uniforms;
 )";
 
-// clang-format off
 constexpr std::string_view VSUniformBlockDef = R"(
 #ifdef VULKAN
 layout (set = 0, binding = 1, std140) uniform vs_data {

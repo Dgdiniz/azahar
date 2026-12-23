@@ -109,9 +109,19 @@ struct VSPicaUniformData {
     u32 b;
     alignas(16) std::array<Common::Vec4u, 4> i;
     alignas(16) std::array<Common::Vec4f, 96> f;
+#ifdef __EMSCRIPTEN__
+    /// The shader's array goes on over these, all 1.0, which is what the console reads with an index
+    /// past its registers. A computed index has seven bits, so it needs no check.
+    std::array<Common::Vec4f, 32> f_past_the_end;
+#endif
 };
+#ifdef __EMSCRIPTEN__
+static_assert(sizeof(VSPicaUniformData) == 2128,
+              "The size of the VSPicaUniformData does not match the structure in the shader");
+#else
 static_assert(sizeof(VSPicaUniformData) == 1616,
               "The size of the VSPicaUniformData does not match the structure in the shader");
+#endif
 static_assert(sizeof(VSPicaUniformData) < 16384,
               "VSPicaUniformData structure must be less than 16kb as per the OpenGL spec");
 

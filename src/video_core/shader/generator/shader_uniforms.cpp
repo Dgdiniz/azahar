@@ -21,6 +21,9 @@ void VSPicaUniformData::SetFromRegs(const Pica::ShaderSetup& setup) {
         f[j] = Common::MakeVec<f32>(value.x.ToFloat32(), value.y.ToFloat32(), value.z.ToFloat32(),
                                     value.w.ToFloat32());
     }
+#ifdef __EMSCRIPTEN__
+    f_past_the_end.fill(Common::Vec4f{1.0f, 1.0f, 1.0f, 1.0f});
+#endif
 }
 
 } // namespace Pica::Shader::Generator

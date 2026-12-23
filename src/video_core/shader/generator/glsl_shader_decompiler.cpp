@@ -860,8 +860,15 @@ private:
             shader.AddLine("vec4 sanitize_mul(vec4 lhs, vec4 rhs) {{");
             ++shader.scope;
             shader.AddLine("vec4 product = lhs * rhs;");
+#ifdef __EMSCRIPTEN__
+            // The same for all operands that are numbers: of 0 and what is not a number, both the
+            // maximum and the minimum are 0. Direct3D's compiler, which a browser on Windows uses,
+            // spent more than a third of its time on the comparisons below.
+            shader.AddLine("return max(vec4(0.0), product) + min(vec4(0.0), product);");
+#else
             shader.AddLine("return mix(product, mix(mix(vec4(0.0), product, isnan(rhs)), product, "
                            "isnan(lhs)), isnan(product));");
+#endif
             --shader.scope;
             shader.AddLine("}}\n");
         }
@@ -870,7 +877,12 @@ private:
         ++shader.scope;
         shader.AddLine("int fixed_offset = offset >= -128 && offset <= 127 ? offset : 0;");
         shader.AddLine("uint index = uint((base_index + fixed_offset) & 0x7F);");
+#ifdef __EMSCRIPTEN__
+        // The array has 128 entries there, and those past the console's 96 hold 1.0.
+        shader.AddLine("return uniforms.f[index];");
+#else
         shader.AddLine("return index < 96u ? uniforms.f[index] : vec4(1.0);");
+#endif
         --shader.scope;
         shader.AddLine("}}\n");
 

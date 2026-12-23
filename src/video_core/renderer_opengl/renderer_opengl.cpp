@@ -158,6 +158,10 @@ void RendererOpenGL::SwapBuffers() {
 }
 
 void RendererOpenGL::LimitFramesAheadOfGpu() {
+#ifdef __EMSCRIPTEN__
+    // The browser does this for its pages, and does not let one wait for the card.
+    return;
+#endif
     const GLsync game_frame_fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     glFlush();
     if (previous_game_frame_fence) {

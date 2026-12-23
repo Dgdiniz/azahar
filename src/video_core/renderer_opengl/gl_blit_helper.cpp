@@ -184,12 +184,32 @@ bool BlitHelper::ConvertDS24S8ToRGBA8(Surface& source, Surface& dest,
     state.Apply();
 
     glActiveTexture(GL_TEXTURE1);
-    if (!use_texture_view) {
+    if (!use_texture_view && driver.HasStencilTexture()) {
+#ifdef __EMSCRIPTEN__
+        state.draw.read_framebuffer = read_fbo.handle;
+        state.draw.draw_framebuffer = draw_fbo.handle;
+        state.Apply();
+        source.Attach(GL_READ_FRAMEBUFFER, copy.src_level, copy.src_layer);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D,
+                               temp_tex.handle, 0);
+        const GLint left = copy.src_offset.x;
+        const GLint bottom = copy.src_offset.y;
+        const GLint right = left + copy.extent.width;
+        const GLint top = bottom + copy.extent.height;
+        glBlitFramebuffer(left, bottom, right, top, left, bottom, right, top,
+                          GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0,
+                               0);
+#else
         glCopyImageSubData(source.Handle(multisample ? 3 : 1), textarget, 0, copy.src_offset.x,
                            copy.src_offset.y, 0, temp_tex.handle, textarget, 0, copy.src_offset.x,
                            copy.src_offset.y, 0, copy.extent.width, copy.extent.height, 1);
+#endif
     }
-    glTexParameteri(textarget, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_STENCIL_INDEX);
+    if (driver.HasStencilTexture()) {
+        glTexParameteri(textarget, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_STENCIL_INDEX);
+    }
 
     const Common::Rectangle src_rect{copy.src_offset.x, copy.src_offset.y + copy.extent.height,
                                      copy.src_offset.x + copy.extent.width, copy.src_offset.x};
@@ -364,9 +384,20 @@ void BlitHelper::FilterAnime4K(Surface& surface, const VideoCore::TextureBlit& b
     auto LUMAD = setup_temp_tex(GL_R16F, GL_RED, temp_rect.GetWidth(), temp_rect.GetHeight());
 
     // Copy to SRC
+#ifdef __EMSCRIPTEN__
+    state.draw.read_framebuffer = read_fbo.handle;
+    state.Apply();
+    surface.Attach(GL_READ_FRAMEBUFFER, 0, 0, 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, SRC.tex.handle);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, blit.src_rect.left, blit.src_rect.bottom, src_width,
+                        src_height);
+    glBindTexture(GL_TEXTURE_2D, state.texture_units[1].texture_2d);
+#else
     glCopyImageSubData(surface.Handle(0), GL_TEXTURE_2D, 0, blit.src_rect.left,
                        blit.src_rect.bottom, 0, SRC.tex.handle, GL_TEXTURE_2D, 0, 0, 0, 0,
                        src_width, src_height, 1);
+#endif
 
     state.texture_units[0].texture_2d = SRC.tex.handle;
     state.texture_units[1].texture_2d = LUMAD.tex.handle;

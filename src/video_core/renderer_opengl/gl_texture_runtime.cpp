@@ -2,6 +2,9 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <cstring>
+#include <span>
+#include <vector>
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "video_core/custom_textures/material.h"
@@ -92,6 +95,48 @@ static constexpr std::array<FormatTuple, 8> CUSTOM_TUPLES = {{
     return 0;
 }
 
+#ifdef __EMSCRIPTEN__
+/// Reads from the framebuffer bound for reading. WebGL 2 gives colors as RGBA8 alone, so the 16 bit
+/// formats are packed here, and it gives no depth.
+void ReadPixelsAsRGBA8(PixelFormat format, Common::Rectangle<u32> rect, std::span<u8> dest) {
+    const u32 width = rect.GetWidth();
+    const u32 height = rect.GetHeight();
+    if (GetFormatType(format) != SurfaceType::Color) {
+        LOG_WARNING(Render_OpenGL, "A {} surface cannot be read back",
+                    VideoCore::PixelFormatAsString(format));
+        return;
+    }
+    if (format == PixelFormat::RGBA8 || format == PixelFormat::RGB8) {
+        glReadPixels(rect.left, rect.bottom, width, height, GL_RGBA, GL_UNSIGNED_BYTE, dest.data());
+        return;
+    }
+
+    std::vector<u8> colors(static_cast<std::size_t>(width) * height * 4);
+    glReadPixels(rect.left, rect.bottom, width, height, GL_RGBA, GL_UNSIGNED_BYTE, colors.data());
+    for (std::size_t i = 0; i < colors.size() / 4; i++) {
+        const u32 r = colors[i * 4 + 0];
+        const u32 g = colors[i * 4 + 1];
+        const u32 b = colors[i * 4 + 2];
+        const u32 a = colors[i * 4 + 3];
+        u16 packed{};
+        switch (format) {
+        case PixelFormat::RGB5A1:
+            packed = static_cast<u16>((r >> 3) << 11 | (g >> 3) << 6 | (b >> 3) << 1 | a >> 7);
+            break;
+        case PixelFormat::RGB565:
+            packed = static_cast<u16>((r >> 3) << 11 | (g >> 2) << 5 | b >> 3);
+            break;
+        case PixelFormat::RGBA4:
+            packed = static_cast<u16>((r >> 4) << 12 | (g >> 4) << 8 | (b >> 4) << 4 | a >> 4);
+            break;
+        default:
+            UNREACHABLE();
+        }
+        std::memcpy(dest.data() + i * sizeof(packed), &packed, sizeof(packed));
+    }
+}
+#endif
+
 [[nodiscard]] OGLTexture MakeHandle(GLenum target, u32 width, u32 height, u32 levels, u32 samples,
                                     const FormatTuple& tuple, std::string_view debug_name = "") {
     OGLTexture texture{};
@@ -111,9 +156,11 @@ static constexpr std::array<FormatTuple, 8> CUSTOM_TUPLES = {{
     glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
+#ifndef __EMSCRIPTEN__
     if (!debug_name.empty()) {
         glObjectLabel(GL_TEXTURE, texture.handle, debug_name.size(), debug_name.data());
     }
+#endif
 
     return texture;
 }
@@ -308,6 +355,34 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     const DebugScope scope(*this, Common::Vec4f{}, "TextureRuntime::CopyTexture ({} copies)",
                            copies.size());
 
+#ifdef __EMSCRIPTEN__
+    // OpenGL ES 3.0 does not copy from texture to texture: one framebuffer is drawn to another.
+    // A texture cannot be both, so a copy inside a surface reads from a copy of it.
+    const GLuint copy_handle = &source == &dest ? source.CopyHandle() : 0;
+
+    OpenGLState state = OpenGLState::GetCurState();
+    state.scissor.enabled = false;
+    state.draw.read_framebuffer = read_fbos[FboIndex(source.type)].handle;
+    state.draw.draw_framebuffer = draw_fbos[FboIndex(dest.type)].handle;
+    state.Apply();
+
+    for (const auto& copy : copies) {
+        if (copy_handle) {
+            glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                   copy_handle, copy.src_level);
+        } else {
+            source.Attach(GL_READ_FRAMEBUFFER, copy.src_level, copy.src_layer);
+        }
+        dest.Attach(GL_DRAW_FRAMEBUFFER, copy.dst_level, copy.dst_layer);
+        glBlitFramebuffer(copy.src_offset.x, copy.src_offset.y,
+                          copy.src_offset.x + copy.extent.width,
+                          copy.src_offset.y + copy.extent.height, copy.dst_offset.x,
+                          copy.dst_offset.y, copy.dst_offset.x + copy.extent.width,
+                          copy.dst_offset.y + copy.extent.height, MakeBufferMask(source.type),
+                          GL_NEAREST);
+    }
+    return true;
+#else
     const GLenum src_textarget = source.texture_type == VideoCore::TextureType::CubeMap
                                      ? GL_TEXTURE_CUBE_MAP
                                      : GL_TEXTURE_2D;
@@ -321,6 +396,7 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                            copy.extent.width, copy.extent.height, 1);
     }
     return true;
+#endif
 }
 
 bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
@@ -442,16 +518,29 @@ GLuint Surface::Handle(u32 index) const noexcept {
 GLuint Surface::CopyHandle() noexcept {
     const DebugScope scope(*runtime, Common::Vec4f{}, "Surface::CopyHandle");
 
+    glActiveTexture(TEMP_UNIT);
     if (!copy_texture.handle) {
         copy_texture = MakeHandle(GL_TEXTURE_2D, GetScaledWidth(), GetScaledHeight(), levels, 1,
                                   tuple, DebugName(true));
     }
 
+#ifdef __EMSCRIPTEN__
+    OpenGLState state = OpenGLState::GetCurState();
+    state.draw.read_framebuffer = runtime->read_fbos[FboIndex(type)].handle;
+    state.Apply();
+    glActiveTexture(TEMP_UNIT);
+    glBindTexture(GL_TEXTURE_2D, copy_texture.handle);
+#endif
     for (u32 level = 0; level < levels; level++) {
         const u32 width = GetScaledWidth() >> level;
         const u32 height = GetScaledHeight() >> level;
+#ifdef __EMSCRIPTEN__
+        Attach(GL_READ_FRAMEBUFFER, level, 0, 1);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, level, 0, 0, 0, 0, width, height);
+#else
         glCopyImageSubData(Handle(1), GL_TEXTURE_2D, level, 0, 0, 0, copy_texture.handle,
                            GL_TEXTURE_2D, level, 0, 0, 0, width, height, 1);
+#endif
     }
 
     return copy_texture.handle;
@@ -544,7 +633,7 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
 
     const u32 unscaled_width = download.texture_rect.GetWidth();
     const u32 unscaled_height = download.texture_rect.GetHeight();
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, unscaled_width);
+    glPixelStorei(GL_PACK_ROW_LENGTH, unscaled_width);
 
     // Scale down upscaled data before downloading it
     if (res_scale != 1) {
@@ -571,8 +660,12 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
 
     // Read the pixel data to the staging buffer
     const auto& tuple = runtime->GetFormatTuple(pixel_format);
+#ifdef __EMSCRIPTEN__
+    ReadPixelsAsRGBA8(pixel_format, download.texture_rect, staging.mapped);
+#else
     glReadPixels(download.texture_rect.left, download.texture_rect.bottom, unscaled_width,
                  unscaled_height, tuple.format, tuple.type, staging.mapped.data());
+#endif
 
     glPixelStorei(GL_PACK_ROW_LENGTH, 0);
 }
@@ -730,6 +823,13 @@ Framebuffer::Framebuffer(TextureRuntime& runtime, const VideoCore::FramebufferPa
     if (shadow_rendering && !color) {
         return;
     }
+#ifdef __EMSCRIPTEN__
+    // A shadow map is written as an image, by a framebuffer with nothing attached: OpenGL ES 3.0
+    // has neither.
+    if (shadow_rendering) {
+        return;
+    }
+#endif
 
     if (color) {
         attachments[0] = color->Handle();
@@ -822,7 +922,9 @@ Sampler::Sampler(TextureRuntime&, VideoCore::SamplerParams params) {
     glSamplerParameteri(handle, GL_TEXTURE_WRAP_S, wrap_s);
     glSamplerParameteri(handle, GL_TEXTURE_WRAP_T, wrap_t);
 
+#ifndef __EMSCRIPTEN__
     glSamplerParameterfv(handle, GL_TEXTURE_BORDER_COLOR, gl_color.AsArray());
+#endif
 
     glSamplerParameterf(handle, GL_TEXTURE_MIN_LOD, lod_min);
     glSamplerParameterf(handle, GL_TEXTURE_MAX_LOD, lod_max);

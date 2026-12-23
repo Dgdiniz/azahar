@@ -722,7 +722,19 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed,
 
     if (is_indexed) {
         bool index_u16 = regs.pipeline.index_array.format != 0;
+#ifdef __EMSCRIPTEN__
+        // WebGL takes the largest number of an index's type for the start of another primitive, so
+        // the indices are written as 16-bit numbers whatever the game's are (255 is a byte's), and
+        // a draw that reaches the largest of those is left to the vertices worked out by the core.
+        const u32 min_index = vertex_array_info.vs_input_index_min;
+        const u32 last_index = vertex_array_info.vs_input_index_max - min_index;
+        if (last_index >= 0xFFFF) {
+            return false;
+        }
+        std::size_t index_buffer_size = regs.pipeline.num_vertices * sizeof(u16);
+#else
         std::size_t index_buffer_size = regs.pipeline.num_vertices * (index_u16 ? 2 : 1);
+#endif
 
         if (index_buffer_size > INDEX_BUFFER_SIZE) {
             LOG_WARNING(Render_OpenGL, "Too large index input size {}", index_buffer_size);
@@ -736,26 +748,21 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed,
 #ifdef __EMSCRIPTEN__
         // OpenGL ES 3.0 draws without a base vertex: the indices themselves start from the first
         // vertex uploaded.
-        const u32 min_index = vertex_array_info.vs_input_index_min;
-        if (min_index == 0) {
-            std::memcpy(buffer_ptr, index_data, index_buffer_size);
-        } else if (index_u16) {
-            const auto* src = reinterpret_cast<const u16*>(index_data);
+        const auto write_indices = [&](const auto* src) {
             auto* dst = reinterpret_cast<u16*>(buffer_ptr);
             for (u32 i = 0; i < regs.pipeline.num_vertices; i++) {
                 dst[i] = static_cast<u16>(src[i] - min_index);
             }
+        };
+        if (index_u16) {
+            write_indices(reinterpret_cast<const u16*>(index_data));
         } else {
-            for (u32 i = 0; i < regs.pipeline.num_vertices; i++) {
-                buffer_ptr[i] = static_cast<u8>(index_data[i] - min_index);
-            }
+            write_indices(index_data);
         }
         index_buffer.Unmap(index_buffer_size);
 
-        glDrawRangeElements(primitive_mode, 0, vertex_array_info.vs_input_index_max - min_index,
-                            regs.pipeline.num_vertices,
-                            index_u16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE,
-                            reinterpret_cast<const void*>(buffer_offset));
+        glDrawRangeElements(primitive_mode, 0, last_index, regs.pipeline.num_vertices,
+                            GL_UNSIGNED_SHORT, reinterpret_cast<const void*>(buffer_offset));
 #else
         std::memcpy(buffer_ptr, index_data, index_buffer_size);
         index_buffer.Unmap(index_buffer_size);

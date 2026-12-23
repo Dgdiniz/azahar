@@ -73,7 +73,7 @@ struct expected_storage_base {
 
     template <typename... Args, std::enable_if_t<std::is_constructible_v<T, Args&&...>>* = nullptr>
     constexpr expected_storage_base(std::in_place_t, Args&&... args)
-        : m_val{std::forward<Args>(args)...}, m_has_val{true} {}
+        : m_val(std::forward<Args>(args)...), m_has_val{true} {}
 
     template <typename U, typename... Args,
               std::enable_if_t<std::is_constructible_v<T, std::initializer_list<U>&, Args&&...>>* =
@@ -120,7 +120,7 @@ struct expected_storage_base<T, E, true> {
 
     template <typename... Args, std::enable_if_t<std::is_constructible_v<T, Args&&...>>* = nullptr>
     constexpr expected_storage_base(std::in_place_t, Args&&... args)
-        : m_val{std::forward<Args>(args)...}, m_has_val{true} {}
+        : m_val(std::forward<Args>(args)...), m_has_val{true} {}
 
     template <typename U, typename... Args,
               std::enable_if_t<std::is_constructible_v<T, std::initializer_list<U>&, Args&&...>>* =

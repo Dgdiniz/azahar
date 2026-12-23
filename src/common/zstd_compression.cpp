@@ -157,6 +157,82 @@ ZstdInputStreambuf::pos_type ZstdInputStreambuf::seekpos(pos_type position,
     return position;
 }
 
+struct ZstdOutputStreambuf::Stream {
+    ZSTD_CCtx* context = ZSTD_createCCtx();
+
+    ~Stream() {
+        ZSTD_freeCCtx(context);
+    }
+};
+
+ZstdOutputStreambuf::ZstdOutputStreambuf()
+    : stream{std::make_unique<Stream>()}, buffer(block_size) {
+    ZSTD_CCtx_setParameter(stream->context, ZSTD_c_compressionLevel, ZSTD_CLEVEL_DEFAULT);
+    setp(buffer.data(), buffer.data() + buffer.size());
+}
+
+ZstdOutputStreambuf::~ZstdOutputStreambuf() = default;
+
+bool ZstdOutputStreambuf::Compress(const char* data, std::size_t size, bool last) {
+    if (closed) {
+        return false;
+    }
+    ZSTD_inBuffer in{data, size, 0};
+    const ZSTD_EndDirective directive = last ? ZSTD_e_end : ZSTD_e_continue;
+    const std::size_t step = ZSTD_CStreamOutSize();
+    while (true) {
+        const std::size_t written = output.size();
+        output.resize(written + step);
+        ZSTD_outBuffer out{output.data() + written, step, 0};
+        const std::size_t left = ZSTD_compressStream2(stream->context, &out, &in, directive);
+        output.resize(written + out.pos);
+        if (ZSTD_isError(left)) {
+            LOG_ERROR(Common, "Error compressing ZSTD data: {} ({})", ZSTD_getErrorName(left),
+                      left);
+            closed = true;
+            return false;
+        }
+        // Every byte is taken, and at the end nothing is left inside the compressor either.
+        if (in.pos == in.size && (!last || left == 0)) {
+            return true;
+        }
+    }
+}
+
+bool ZstdOutputStreambuf::Flush() {
+    const bool done = Compress(pbase(), static_cast<std::size_t>(pptr() - pbase()), false);
+    setp(buffer.data(), buffer.data() + buffer.size());
+    return done;
+}
+
+ZstdOutputStreambuf::int_type ZstdOutputStreambuf::overflow(int_type character) {
+    if (!Flush()) {
+        return traits_type::eof();
+    }
+    if (!traits_type::eq_int_type(character, traits_type::eof())) {
+        *pptr() = traits_type::to_char_type(character);
+        pbump(1);
+    }
+    return traits_type::not_eof(character);
+}
+
+std::streamsize ZstdOutputStreambuf::xsputn(const char* data, std::streamsize size) {
+    if (size < epptr() - pptr()) {
+        std::memcpy(pptr(), data, static_cast<std::size_t>(size));
+        pbump(static_cast<int>(size));
+        return size;
+    }
+    // More than the buffer takes, as the console's memories are: compressed from where it is.
+    return Flush() && Compress(data, static_cast<std::size_t>(size), false) ? size : 0;
+}
+
+std::vector<u8> ZstdOutputStreambuf::Finish() {
+    const bool done = Compress(pbase(), static_cast<std::size_t>(pptr() - pbase()), true);
+    setp(nullptr, nullptr);
+    closed = true;
+    return done ? std::move(output) : std::vector<u8>{};
+}
+
 } // namespace Common::Compression
 
 namespace FileUtil {

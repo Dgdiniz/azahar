@@ -5,7 +5,7 @@
 #include <chrono>
 #include <cstring>
 #include <istream>
-#include <sstream>
+#include <ostream>
 #include <cryptopp/hex.h>
 #include <fmt/ranges.h>
 #include "common/archives.h"
@@ -155,14 +155,7 @@ void System::SaveState(u32 slot) const {
         }
     }
 
-    std::ostringstream sstream{std::ios_base::binary};
-    // Serialize
-    oarchive oa{sstream};
-    oa&* this;
-
-    const std::string str{std::move(sstream).str()};
-    const auto data = std::span<const u8>{reinterpret_cast<const u8*>(str.data()), str.size()};
-    auto buffer = Common::Compression::CompressDataZSTDDefault(data);
+    const std::vector<u8> buffer = SaveStateData();
 
     const u64 movie_id = movie.GetCurrentMovieID();
     const auto path = GetSaveStatePath(title_id, movie_id, slot);
@@ -239,6 +232,20 @@ void System::LoadState(u32 slot) {
     LoadStateData(compressed);
 }
 
+std::vector<u8> System::SaveStateData() const {
+    // Stream-compress what the archive writes to avoid holding the full state in RAM.
+    Common::Compression::ZstdOutputStreambuf buffer;
+    std::ostream stream{&buffer};
+    oarchive oa{stream};
+    oa&* this;
+
+    std::vector<u8> compressed = buffer.Finish();
+    if (compressed.empty()) {
+        throw std::runtime_error("Could not compress the savestate");
+    }
+    return compressed;
+}
+
 void System::LoadStateData(std::span<const u8> compressed) {
     // Stream-decompress directly into the archive to avoid holding the full state in RAM.
     Common::Compression::ZstdInputStreambuf buffer{compressed};
@@ -248,14 +255,7 @@ void System::LoadStateData(std::span<const u8> compressed) {
 }
 
 std::vector<u8> System::SaveStateBuffer() const {
-    std::ostringstream sstream{std::ios_base::binary};
-    // Serialize
-    oarchive oa{sstream};
-    oa&* this;
-
-    const std::string str{std::move(sstream).str()};
-    const auto data = std::span<const u8>{reinterpret_cast<const u8*>(str.data()), str.size()};
-    auto buffer = Common::Compression::CompressDataZSTDDefault(data);
+    const std::vector<u8> buffer = SaveStateData();
 
     CSTHeader header{};
     header.filetype = header_magic_bytes;
@@ -277,8 +277,9 @@ std::vector<u8> System::SaveStateBuffer() const {
     std::memcpy(header.build_version.data(), build_version.c_str(),
                 std::min(build_version.length(), sizeof(header.build_version) - 1));
 
-    std::vector<u8> result((u8*)&header, (u8*)&header + sizeof(header));
-    std::copy(buffer.begin(), buffer.end(), std::back_inserter(result));
+    std::vector<u8> result(sizeof(header) + buffer.size());
+    std::memcpy(result.data(), &header, sizeof(header));
+    std::memcpy(result.data() + sizeof(header), buffer.data(), buffer.size());
 
     return result;
 }

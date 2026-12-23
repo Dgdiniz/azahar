@@ -91,6 +91,46 @@ private:
     std::size_t buffer_position = 0;
 };
 
+/**
+ * Stream buffer that compresses with ZSTD what is written to it, a block at a time, avoiding
+ * holding the entire uncompressed data in memory. It has no way back: what was written cannot
+ * be sought.
+ */
+class ZstdOutputStreambuf final : public std::streambuf {
+public:
+    ZstdOutputStreambuf();
+    ~ZstdOutputStreambuf() override;
+
+    ZstdOutputStreambuf(const ZstdOutputStreambuf&) = delete;
+    ZstdOutputStreambuf& operator=(const ZstdOutputStreambuf&) = delete;
+
+    /**
+     * Ends the stream and hands the compressed data over. Nothing can be written afterwards.
+     *
+     * @return the compressed data, empty when some of it could not be compressed.
+     */
+    [[nodiscard]] std::vector<u8> Finish();
+
+protected:
+    int_type overflow(int_type character) override;
+    std::streamsize xsputn(const char* data, std::streamsize size) override;
+
+private:
+    static constexpr std::size_t block_size = 1 << 20;
+
+    /// Compresses the bytes given; with last set, writes the end of the stream after them.
+    bool Compress(const char* data, std::size_t size, bool last);
+    /// Compresses what waits in the buffer and empties it.
+    bool Flush();
+
+    struct Stream;
+    std::unique_ptr<Stream> stream;
+    std::vector<char> buffer;
+    std::vector<u8> output;
+    /// Set once the stream ended, or could not go on.
+    bool closed = false;
+};
+
 } // namespace Common::Compression
 
 namespace FileUtil {

@@ -490,6 +490,9 @@ public:
     }
 
 private:
+    /// Serializes a save state, compressing it with ZSTD as it is written.
+    std::vector<u8> SaveStateData() const;
+
     /// Deserializes a ZSTD-compressed save state using streaming decompression.
     void LoadStateData(std::span<const u8> compressed);
 

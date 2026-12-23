@@ -372,6 +372,17 @@ void retro_run() {
             std::string msg;
 
             switch (result) {
+            case Core::System::ResultStatus::ShutdownRequested:
+                // The game turned the console off.
+                LibRetro::Shutdown();
+                return;
+            case Core::System::ResultStatus::ErrorNotInitialized:
+                // The console is off: a game that asked for another title, or for itself again,
+                // turned it off and the load that followed failed. No frame will ever come.
+                LibRetro::DisplayMessage(
+                    "The game restarted the console and could not be loaded again.");
+                LibRetro::Shutdown();
+                return;
             case Core::System::ResultStatus::ErrorSystemFiles:
                 msg = "Azahar was unable to locate a 3DS system archive: " + errorContent;
                 break;
@@ -507,6 +518,15 @@ static bool do_load_game() {
     return true;
 }
 
+/// Loads the game once retro_load_game has answered that it was loaded: the only way left to say
+/// that it was not is to ask the frontend to end it.
+static void load_game_or_end() {
+    emu_instance->game_loaded = do_load_game();
+    if (!emu_instance->game_loaded) {
+        LibRetro::Shutdown();
+    }
+}
+
 #ifdef ENABLE_OPENGL
 static void* load_opengl_func(const char* name) {
     return (void*)emu_instance->hw_render.get_proc_address(name);
@@ -560,7 +580,7 @@ static void context_reset() {
     emu_instance->emu_window->CreateContext();
 
     if (!emu_instance->game_loaded) {
-        emu_instance->game_loaded = do_load_game();
+        load_game_or_end();
     } else {
         // Game is already loaded, just recreate the renderer for the new GL context
         if (Settings::values.graphics_api.GetValue() == Settings::GraphicsAPI::OpenGL) {
@@ -582,7 +602,7 @@ static void context_destroy() {
 void retro_reset() {
     LOG_DEBUG(Frontend, "retro_reset");
     Core::System::GetInstance().Shutdown();
-    emu_instance->game_loaded = do_load_game();
+    load_game_or_end();
     emu_instance->first_run_loop = true;
 }
 

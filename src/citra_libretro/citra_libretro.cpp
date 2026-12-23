@@ -50,6 +50,7 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/memory.h"
 #include "core/hle/kernel/process.h"
+#include "core/hle/service/cfg/cfg.h"
 #include "core/loader/loader.h"
 #include "core/memory.h"
 
@@ -507,6 +508,12 @@ static bool do_load_game() {
     u64 program_id{};
     Core::System::GetInstance().GetAppLoader().ReadProgramId(program_id);
     Core::System::GetInstance().GPU().ApplyPerProgramSettings(program_id);
+
+    // The language chosen in the options was the console's only once a game had asked for the
+    // region: one that reads the language first was answered with English.
+    const auto cfg = Service::CFG::GetModule(Core::System::GetInstance());
+    cfg->SetSystemLanguage(LibRetro::settings.language_value);
+    cfg->GetRegionValue(false); // Changes a language that the game's region does not have
 
     if (Settings::values.use_disk_shader_cache) {
         Core::System::GetInstance().GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(

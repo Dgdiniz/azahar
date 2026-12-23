@@ -33,11 +33,14 @@ using namespace Pica::Shader::Generator;
 #ifdef __EMSCRIPTEN__
 // Each upload gives the buffer new storage in the browser (see OGLStreamBuffer), so these are the
 // largest single uploads, not the room of a whole frame.
-constexpr std::size_t VERTEX_BUFFER_SIZE = 2_MiB;
+constexpr std::size_t VERTEX_BUFFER_SIZE = 16_MiB;
 constexpr std::size_t INDEX_BUFFER_SIZE = 256_KiB;
 constexpr std::size_t UNIFORM_BUFFER_SIZE = 256_KiB;
+// A byte takes four once it is a float.
+constexpr std::size_t VERTEX_INPUT_LIMIT = VERTEX_BUFFER_SIZE / 4;
 #else
 constexpr std::size_t VERTEX_BUFFER_SIZE = 16_MiB;
+constexpr std::size_t VERTEX_INPUT_LIMIT = VERTEX_BUFFER_SIZE;
 constexpr std::size_t INDEX_BUFFER_SIZE = 2_MiB;
 constexpr std::size_t UNIFORM_BUFFER_SIZE = 8_MiB;
 #endif
@@ -78,6 +81,67 @@ GLenum MakeAttributeType(Pica::PipelineRegs::VertexAttributeFormat format) {
     }
     return GL_UNSIGNED_BYTE;
 }
+
+#ifdef __EMSCRIPTEN__
+template <typename T, u32 num_elements>
+u8* WriteAsFloats(u8* dest, const u8* src, u32 stride, u32 num_vertices) {
+    auto* out = reinterpret_cast<float*>(dest);
+    for (u32 vertex = 0; vertex < num_vertices; vertex++) {
+        std::array<T, num_elements> elements;
+        std::memcpy(elements.data(), src, sizeof(elements));
+        for (u32 i = 0; i < num_elements; i++) {
+            out[i] = static_cast<float>(elements[i]);
+        }
+        src += stride;
+        out += num_elements;
+    }
+    return reinterpret_cast<u8*>(out);
+}
+
+template <typename T>
+u8* WriteAsFloats(u8* dest, const u8* src, u32 stride, u32 num_elements, u32 num_vertices) {
+    switch (num_elements) {
+    case 1:
+        return WriteAsFloats<T, 1>(dest, src, stride, num_vertices);
+    case 2:
+        return WriteAsFloats<T, 2>(dest, src, stride, num_vertices);
+    case 3:
+        return WriteAsFloats<T, 3>(dest, src, stride, num_vertices);
+    default:
+        return WriteAsFloats<T, 4>(dest, src, stride, num_vertices);
+    }
+}
+
+/// Whether every attribute of a loader is made of floats already
+bool HasOnlyFloats(const decltype(Pica::PipelineRegs::vertex_attributes)& attributes,
+                   const auto& loader) {
+    for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
+        const u32 attribute = loader.GetComponent(comp);
+        if (attribute < 12 &&
+            attributes.GetFormat(attribute) != Pica::PipelineRegs::VertexAttributeFormat::FLOAT) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Writes one attribute of a run of vertices as floats, with nothing between two vertices, and
+/// returns where the next can be written.
+u8* WriteAsFloats(Pica::PipelineRegs::VertexAttributeFormat format, u8* dest, const u8* src,
+                  u32 stride, u32 num_elements, u32 num_vertices) {
+    switch (format) {
+    case Pica::PipelineRegs::VertexAttributeFormat::BYTE:
+        return WriteAsFloats<s8>(dest, src, stride, num_elements, num_vertices);
+    case Pica::PipelineRegs::VertexAttributeFormat::UBYTE:
+        return WriteAsFloats<u8>(dest, src, stride, num_elements, num_vertices);
+    case Pica::PipelineRegs::VertexAttributeFormat::SHORT:
+        return WriteAsFloats<s16>(dest, src, stride, num_elements, num_vertices);
+    case Pica::PipelineRegs::VertexAttributeFormat::FLOAT:
+        break;
+    }
+    return WriteAsFloats<float>(dest, src, stride, num_elements, num_vertices);
+}
+#endif
 
 [[nodiscard]] GLsizeiptr TextureBufferSize(const Driver& driver, bool is_lf) {
     // Use the smallest texel size from the texel views
@@ -409,8 +473,9 @@ void RasterizerOpenGL::SyncDrawState() {
                                  : GL_FALSE;
 }
 
-void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
-                                        GLuint vs_input_index_min, GLuint vs_input_index_max) {
+GLsizeiptr RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
+                                              GLuint vs_input_index_min,
+                                              GLuint vs_input_index_max) {
     MICROPROFILE_SCOPE(OpenGL_VAO);
     const auto& vertex_attributes = regs.pipeline.vertex_attributes;
     PAddr base_address = vertex_attributes.GetPhysicalBaseAddress();
@@ -419,12 +484,31 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
     state.draw.vertex_buffer = vertex_buffer.GetHandle();
     state.Apply();
 
+    const GLintptr begin = buffer_offset;
     std::array<bool, 16> enable_attributes{};
 
     for (const auto& loader : vertex_attributes.attribute_loaders) {
         if (loader.component_count == 0 || loader.byte_count == 0) {
             continue;
         }
+
+        const PAddr data_addr =
+            base_address + loader.data_offset + (vs_input_index_min * loader.byte_count);
+
+        const u32 vertex_num = vs_input_index_max - vs_input_index_min + 1;
+        const u32 data_size = loader.byte_count * vertex_num;
+
+        res_cache.FlushRegion(data_addr, data_size);
+        const u8* data = memory.GetPhysicalPointer(data_addr);
+
+#ifdef __EMSCRIPTEN__
+        // On Windows WebGL runs over Direct3D, which has a vertex program compiled for the types of
+        // its inputs. The browser has it ready for floats. For any other type it compiles it again
+        // at the first draw, and the page waits.
+        const bool as_floats = !HasOnlyFloats(vertex_attributes, loader);
+#else
+        constexpr bool as_floats = false;
+#endif
 
         u32 offset = 0;
         for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
@@ -438,8 +522,19 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
                     GLint size = vertex_attributes.GetNumElements(attribute_index);
                     GLenum type = MakeAttributeType(vertex_attributes.GetFormat(attribute_index));
                     GLsizei stride = loader.byte_count;
-                    glVertexAttribPointer(input_reg, size, type, GL_FALSE, stride,
-                                          reinterpret_cast<GLvoid*>(buffer_offset + offset));
+#ifdef __EMSCRIPTEN__
+                    if (as_floats) {
+                        const u8* end =
+                            WriteAsFloats(vertex_attributes.GetFormat(attribute_index), array_ptr,
+                                          data + offset, stride, size, vertex_num);
+                        glVertexAttribPointer(input_reg, size, GL_FLOAT, GL_FALSE, 0,
+                                              reinterpret_cast<GLvoid*>(buffer_offset));
+                        buffer_offset += end - array_ptr;
+                        array_ptr += end - array_ptr;
+                    } else
+#endif
+                        glVertexAttribPointer(input_reg, size, type, GL_FALSE, stride,
+                                              reinterpret_cast<GLvoid*>(buffer_offset + offset));
                     enable_attributes[input_reg] = true;
 
                     offset += vertex_attributes.GetStride(attribute_index);
@@ -452,17 +547,11 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
             }
         }
 
-        const PAddr data_addr =
-            base_address + loader.data_offset + (vs_input_index_min * loader.byte_count);
-
-        const u32 vertex_num = vs_input_index_max - vs_input_index_min + 1;
-        const u32 data_size = loader.byte_count * vertex_num;
-
-        res_cache.FlushRegion(data_addr, data_size);
-        std::memcpy(array_ptr, memory.GetPhysicalPointer(data_addr), data_size);
-
-        array_ptr += data_size;
-        buffer_offset += data_size;
+        if (!as_floats) {
+            std::memcpy(array_ptr, data, data_size);
+            array_ptr += data_size;
+            buffer_offset += data_size;
+        }
     }
 
     for (std::size_t i = 0; i < enable_attributes.size(); ++i) {
@@ -484,6 +573,8 @@ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
             }
         }
     }
+
+    return buffer_offset - begin;
 }
 
 bool RasterizerOpenGL::SetupVertexShader() {
@@ -541,7 +632,7 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
         return true;
     }
 
-    if (vertex_array_info.vs_input_size > VERTEX_BUFFER_SIZE) {
+    if (vertex_array_info.vs_input_size > VERTEX_INPUT_LIMIT) {
         LOG_WARNING(Render_OpenGL, "Too large vertex input size {}",
                     vertex_array_info.vs_input_size);
         return false;
@@ -552,11 +643,11 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
 
     u8* buffer_ptr;
     GLintptr buffer_offset;
-    std::tie(buffer_ptr, buffer_offset, std::ignore) =
-        vertex_buffer.Map(vertex_array_info.vs_input_size, 4);
-    SetupVertexArray(buffer_ptr, buffer_offset, vertex_array_info.vs_input_index_min,
-                     vertex_array_info.vs_input_index_max);
-    vertex_buffer.Unmap(vertex_array_info.vs_input_size);
+    std::tie(buffer_ptr, buffer_offset, std::ignore) = vertex_buffer.Map(
+        vertex_array_info.vs_input_size * (VERTEX_BUFFER_SIZE / VERTEX_INPUT_LIMIT), 4);
+    vertex_buffer.Unmap(SetupVertexArray(buffer_ptr, buffer_offset,
+                                         vertex_array_info.vs_input_index_min,
+                                         vertex_array_info.vs_input_index_max));
 
     curr_shader_manager->ApplyTo(state, accurate_mul);
     state.Apply();

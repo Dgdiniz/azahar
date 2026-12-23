@@ -109,7 +109,7 @@ private:
     bool AccelerateDrawBatchInternal(bool is_indexed);
 
     /// Setup vertex array for AccelerateDrawBatch
-    void SetupVertexArray(u8* array_ptr, GLintptr buffer_offset, GLuint vs_input_index_min,
+    GLsizeiptr SetupVertexArray(u8* array_ptr, GLintptr buffer_offset, GLuint vs_input_index_min,
                           GLuint vs_input_index_max);
 
     /// Setup vertex shader for AccelerateDrawBatch

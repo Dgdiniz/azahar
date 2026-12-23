@@ -68,10 +68,25 @@ public:
      * Asks the browser for the program of the shaders in use, the first time they are used
      * together, and says whether it can draw. Does not wait for the browser: a program takes it up
      * to seconds, and the page would stand still meanwhile.
+     * With `at_frame_end` the browser is asked at the end of the frame, behind the programs that
+     * other draws of the frame are left out for.
      */
-    ProgramState PrepareProgram();
+    ProgramState PrepareProgram(bool at_frame_end);
 
-    /// Starts a new frame, in which the programs still pending are asked about again.
+    /**
+     * The same for the two programs that draw in two steps what the program of the shaders in use
+     * draws in one. The first works the vertices out and keeps them in a buffer, the second draws
+     * them. The browser compiles the vertex shaders of the console slowly, and a game uses each of
+     * them with many fragment shaders. The first step needs only one program for all of those, and
+     * the program of the second is a small one.
+     */
+    ProgramState PrepareTwoSteps();
+
+    void ApplyFirstStepTo(OpenGLState& state);
+    void ApplySecondStepTo(OpenGLState& state);
+
+    /// Ends a frame: asks for the programs kept for its end, and the ones still pending are asked
+    /// about again.
     void TickFrame();
 #endif
 

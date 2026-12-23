@@ -105,12 +105,18 @@ private:
     /// Generic draw function for DrawTriangles and AccelerateDrawBatch
     bool Draw(bool accelerate, bool is_indexed);
 
-    /// Internal implementation for AccelerateDrawBatch
-    bool AccelerateDrawBatchInternal(bool is_indexed);
+    /// Internal implementation for AccelerateDrawBatch, with the program of the shaders in use or
+    /// in two steps
+    bool AccelerateDrawBatchInternal(bool is_indexed, bool in_two_steps);
+
+#ifdef __EMSCRIPTEN__
+    /// Does the first of two steps with the vertices uploaded, and prepares the second.
+    void WorkVerticesOut(u32 num_vertices);
+#endif
 
     /// Setup vertex array for AccelerateDrawBatch
     GLsizeiptr SetupVertexArray(u8* array_ptr, GLintptr buffer_offset, GLuint vs_input_index_min,
-                          GLuint vs_input_index_max);
+                                GLuint vs_input_index_max);
 
     /// Setup vertex shader for AccelerateDrawBatch
     bool SetupVertexShader();
@@ -130,6 +136,10 @@ private:
     OGLVertexArray sw_vao; // VAO for software shader draw
     OGLVertexArray hw_vao; // VAO for hardware shader / accelerate draw
     std::array<bool, 16> hw_vao_enabled_attributes{};
+#ifdef __EMSCRIPTEN__
+    OGLBuffer worked_out_vertices; // What the first of two steps leaves for the second
+    OGLVertexArray worked_out_vao; // VAO for the second step
+#endif
 
     OGLStreamBuffer vertex_buffer;
     OGLStreamBuffer uniform_buffer;

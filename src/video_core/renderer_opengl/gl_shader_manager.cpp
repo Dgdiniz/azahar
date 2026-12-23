@@ -271,6 +271,9 @@ public:
         if (separable) {
             pipeline.Create();
         }
+#ifdef __EMSCRIPTEN__
+        no_fragments.Create("void main() {}\n", GL_FRAGMENT_SHADER);
+#endif
         profile = Pica::Shader::Profile{
             .has_separable_shaders = separable,
             .has_clip_planes = driver.HasClipCullDistance(),
@@ -349,17 +352,38 @@ public:
         ProgramState state = ProgramState::Pending;
         std::chrono::steady_clock::time_point requested_at;
         u64 asked_in_frame = 0;
-        u32 draws_left_out = 0;
+        bool waits_for_frame_end = false;
     };
 
     /// The programs by the handles of their two shaders. Several configurations of the console give
     /// the same shaders, and one program is enough for all of them.
     std::unordered_map<u64, RequestedProgram> requested_programs;
+    /// Those the browser is asked for at the end of the frame
+    std::vector<u64> programs_for_frame_end;
     u64 frame = 0;
 
-    RequestedProgram& CurrentProgram() {
-        return requested_programs[static_cast<u64>(current.vs) << 32 | current.fs];
+    static u64 ProgramKey(GLuint vs, GLuint fs) {
+        return static_cast<u64>(vs) << 32 | fs;
     }
+
+    /// The fragment shader of the programs that only work vertices out
+    OGLShader no_fragments;
+    /// What those keep of a vertex, in the order of HardwareVertex
+    static constexpr std::array KEPT_OUTPUTS{"raw_position", "primary_color", "texcoord0",
+                                             "texcoord1",    "texcoord2",     "texcoord0_w",
+                                             "normquat",     "view"};
+
+    void Request(u64 key) {
+        auto& requested = requested_programs[key];
+        const std::array shaders{static_cast<GLuint>(key >> 32), static_cast<GLuint>(key)};
+        requested.program.handle = shaders[1] == no_fragments.handle
+                                       ? RequestProgram(shaders, KEPT_OUTPUTS)
+                                       : RequestProgram(shaders);
+        requested.requested_at = std::chrono::steady_clock::now();
+        requested.asked_in_frame = frame;
+    }
+
+    ProgramState Prepare(u64 key, bool has_parallel_compile, bool at_frame_end);
 #endif
     OGLPipeline pipeline;
     ShaderDiskCache disk_cache;
@@ -487,7 +511,9 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
         state.draw.program_pipeline = impl->pipeline.handle;
     } else {
 #ifdef __EMSCRIPTEN__
-        state.draw.shader_program = impl->CurrentProgram().program.handle;
+        state.draw.shader_program =
+            impl->requested_programs[Impl::ProgramKey(impl->current.vs, impl->current.fs)]
+                .program.handle;
 #else
         const u64 unique_identifier = impl->current.GetConfigHash();
         OGLProgram& cached_program = impl->program_cache[unique_identifier];
@@ -503,46 +529,88 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
 }
 
 #ifdef __EMSCRIPTEN__
-ShaderProgramManager::ProgramState ShaderProgramManager::PrepareProgram() {
-    const std::array shaders{impl->current.vs, impl->current.fs};
-    auto& requested = impl->CurrentProgram();
-
-    if (requested.program.handle == 0) {
-        requested.program.handle = RequestProgram(shaders);
-        requested.requested_at = std::chrono::steady_clock::now();
-        requested.asked_in_frame = impl->frame;
-        if (driver.HasParallelShaderCompile()) {
-            requested.draws_left_out++;
-            return ProgramState::Pending;
-        }
-    }
+ShaderProgramManager::ProgramState ShaderProgramManager::Impl::Prepare(u64 key,
+                                                                       bool has_parallel_compile,
+                                                                       bool at_frame_end) {
+    auto& requested = requested_programs[key];
     if (requested.state != ProgramState::Pending) {
         return requested.state;
     }
 
-    if (driver.HasParallelShaderCompile()) {
-        // The answer is the same for a whole frame, and most draws of a scene share a program.
-        if (requested.asked_in_frame == impl->frame ||
-            (requested.asked_in_frame = impl->frame, !IsProgramReady(requested.program.handle))) {
-            requested.draws_left_out++;
+    if (requested.program.handle == 0) {
+        if (at_frame_end && has_parallel_compile) {
+            if (!requested.waits_for_frame_end) {
+                requested.waits_for_frame_end = true;
+                programs_for_frame_end.push_back(key);
+            }
+            return ProgramState::Pending;
+        }
+        Request(key);
+        if (has_parallel_compile) {
             return ProgramState::Pending;
         }
     }
 
-    const bool linked =
-        FinishProgram(requested.program.handle, shaders,
-                      fmt::format("of shaders {} and {}", impl->current.vs, impl->current.fs));
+    if (has_parallel_compile) {
+        // The answer is the same for a whole frame, and most draws of a scene share a program.
+        if (requested.asked_in_frame == frame) {
+            return ProgramState::Pending;
+        }
+        requested.asked_in_frame = frame;
+        if (!IsProgramReady(requested.program.handle)) {
+            return ProgramState::Pending;
+        }
+    }
+
+    const std::array shaders{static_cast<GLuint>(key >> 32), static_cast<GLuint>(key)};
+    const bool linked = FinishProgram(requested.program.handle, shaders,
+                                      fmt::format("of shaders {} and {}", shaders[0], shaders[1]));
     requested.state = linked ? ProgramState::Ready : ProgramState::Refused;
-    LOG_DEBUG(Render_OpenGL, "Program {} {} after {} ms, {} draws left out",
-              requested.program.handle, linked ? "ready" : "refused",
+    LOG_DEBUG(Render_OpenGL, "Program {} {} after {} ms", requested.program.handle,
+              linked ? "ready" : "refused",
               std::chrono::duration_cast<std::chrono::milliseconds>(
                   std::chrono::steady_clock::now() - requested.requested_at)
-                  .count(),
-              requested.draws_left_out);
+                  .count());
     return requested.state;
 }
 
+ShaderProgramManager::ProgramState ShaderProgramManager::PrepareProgram(bool at_frame_end) {
+    return impl->Prepare(Impl::ProgramKey(impl->current.vs, impl->current.fs),
+                         driver.HasParallelShaderCompile(), at_frame_end);
+}
+
+ShaderProgramManager::ProgramState ShaderProgramManager::PrepareTwoSteps() {
+    // Both are asked for in the same frame, the slow one first.
+    const bool has_parallel_compile = driver.HasParallelShaderCompile();
+    const auto first = impl->Prepare(Impl::ProgramKey(impl->current.vs, impl->no_fragments.handle),
+                                     has_parallel_compile, false);
+    const auto second =
+        impl->Prepare(Impl::ProgramKey(impl->trivial_vertex_shader.Get(), impl->current.fs),
+                      has_parallel_compile, false);
+    if (first == ProgramState::Refused || second == ProgramState::Refused) {
+        return ProgramState::Refused;
+    }
+    return first == ProgramState::Ready ? second : first;
+}
+
+void ShaderProgramManager::ApplyFirstStepTo(OpenGLState& state) {
+    state.draw.shader_program =
+        impl->requested_programs[Impl::ProgramKey(impl->current.vs, impl->no_fragments.handle)]
+            .program.handle;
+}
+
+void ShaderProgramManager::ApplySecondStepTo(OpenGLState& state) {
+    state.draw.shader_program =
+        impl->requested_programs[Impl::ProgramKey(impl->trivial_vertex_shader.Get(),
+                                                  impl->current.fs)]
+            .program.handle;
+}
+
 void ShaderProgramManager::TickFrame() {
+    for (const u64 key : impl->programs_for_frame_end) {
+        impl->Request(key);
+    }
+    impl->programs_for_frame_end.clear();
     impl->frame++;
 }
 #endif

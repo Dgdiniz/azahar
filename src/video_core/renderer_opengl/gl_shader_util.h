@@ -32,9 +32,12 @@ GLuint LoadProgram(bool separable_program, std::span<const GLuint> shaders,
  * Asks the browser for a program and does not wait for it: the browser compiles its shaders and
  * links it beside the page.
  * @param shaders ID of shaders to attach to the program
+ * @param kept_outputs the outputs of its vertex shader that a transform feedback writes to a buffer,
+ * one after the other
  * @returns Handle of the program, to be asked about with IsProgramReady
  */
-GLuint RequestProgram(std::span<const GLuint> shaders);
+GLuint RequestProgram(std::span<const GLuint> shaders,
+                      std::span<const char* const> kept_outputs = {});
 
 /// Whether the browser is done with a requested program. Asked only of a browser with
 /// KHR_parallel_shader_compile; the answer changes between two tasks of the page, never within one.

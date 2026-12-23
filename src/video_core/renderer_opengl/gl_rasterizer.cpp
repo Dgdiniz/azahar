@@ -38,6 +38,8 @@ constexpr std::size_t INDEX_BUFFER_SIZE = 256_KiB;
 constexpr std::size_t UNIFORM_BUFFER_SIZE = 256_KiB;
 // A byte takes four once it is a float.
 constexpr std::size_t VERTEX_INPUT_LIMIT = VERTEX_BUFFER_SIZE / 4;
+// The most vertices of a draw done in two steps, which is all that an index of 16 bits reaches.
+constexpr std::size_t WORKED_OUT_VERTICES = 65536;
 #else
 constexpr std::size_t VERTEX_BUFFER_SIZE = 16_MiB;
 constexpr std::size_t VERTEX_INPUT_LIMIT = VERTEX_BUFFER_SIZE;
@@ -253,6 +255,32 @@ RasterizerOpenGL::RasterizerOpenGL(Memory::MemorySystem& memory, Pica::PicaCore&
     glTexBuffer(GL_TEXTURE_BUFFER, GL_RG32F, texture_buffer.GetHandle());
     glActiveTexture(TextureUnits::TextureBufferLUT_RGBA.Enum());
     glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA32F, texture_buffer.GetHandle());
+#endif
+
+#ifdef __EMSCRIPTEN__
+    // The vertices of the software shader path again, this time where the card leaves them
+    worked_out_vertices.Create();
+    worked_out_vao.Create();
+    state.draw.vertex_array = worked_out_vao.handle;
+    state.draw.vertex_buffer = worked_out_vertices.handle;
+    state.Apply();
+    glBufferData(GL_ARRAY_BUFFER, WORKED_OUT_VERTICES * sizeof(HardwareVertex), nullptr,
+                 GL_STREAM_COPY);
+    const auto set_attribute = [](GLuint attribute, GLint components, std::size_t offset) {
+        glVertexAttribPointer(attribute, components, GL_FLOAT, GL_FALSE, sizeof(HardwareVertex),
+                              reinterpret_cast<const void*>(offset));
+        glEnableVertexAttribArray(attribute);
+    };
+    set_attribute(ATTRIBUTE_POSITION, 4, offsetof(HardwareVertex, position));
+    set_attribute(ATTRIBUTE_COLOR, 4, offsetof(HardwareVertex, color));
+    set_attribute(ATTRIBUTE_TEXCOORD0, 2, offsetof(HardwareVertex, tex_coord0));
+    set_attribute(ATTRIBUTE_TEXCOORD1, 2, offsetof(HardwareVertex, tex_coord1));
+    set_attribute(ATTRIBUTE_TEXCOORD2, 2, offsetof(HardwareVertex, tex_coord2));
+    set_attribute(ATTRIBUTE_TEXCOORD0_W, 1, offsetof(HardwareVertex, tex_coord0_w));
+    set_attribute(ATTRIBUTE_NORMQUAT, 4, offsetof(HardwareVertex, normquat));
+    set_attribute(ATTRIBUTE_VIEW, 3, offsetof(HardwareVertex, view));
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index_buffer.GetHandle());
+    state.draw.vertex_buffer = vertex_buffer.GetHandle();
 #endif
 
     // Bind index buffer for hardware shader path
@@ -623,7 +651,35 @@ bool RasterizerOpenGL::AccelerateDrawBatch(bool is_indexed) {
     return Draw(true, is_indexed);
 }
 
-bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
+#ifdef __EMSCRIPTEN__
+void RasterizerOpenGL::WorkVerticesOut(u32 num_vertices) {
+    // Nothing is to be drawn yet. Over Direct3D a browser discards what is rasterized by taking the
+    // fragment shader away, and what is left would still write its depth.
+    const bool depth_test = std::exchange(state.depth.test_enabled, false);
+    const bool stencil_test = std::exchange(state.stencil.test_enabled, false);
+    curr_shader_manager->ApplyFirstStepTo(state);
+    state.Apply();
+
+    // The card does all this in order, so every draw can leave its vertices in the same place.
+    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, worked_out_vertices.handle);
+    // As points, so that each vertex is worked out once and the indices still apply.
+    glEnable(GL_RASTERIZER_DISCARD);
+    glBeginTransformFeedback(GL_POINTS);
+    glDrawArrays(GL_POINTS, 0, num_vertices);
+    glEndTransformFeedback();
+    glDisable(GL_RASTERIZER_DISCARD);
+    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+
+    state.depth.test_enabled = depth_test;
+    state.stencil.test_enabled = stencil_test;
+    state.draw.vertex_array = worked_out_vao.handle;
+    curr_shader_manager->ApplySecondStepTo(state);
+    state.Apply();
+}
+#endif
+
+bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed,
+                                                   [[maybe_unused]] bool in_two_steps) {
     const GLenum primitive_mode = MakePrimitiveMode(regs.pipeline.triangle_topology);
     const auto vertex_array_info = AnalyzeVertexArray(is_indexed);
 
@@ -649,8 +705,20 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
                                          vertex_array_info.vs_input_index_min,
                                          vertex_array_info.vs_input_index_max));
 
-    curr_shader_manager->ApplyTo(state, accurate_mul);
-    state.Apply();
+#ifdef __EMSCRIPTEN__
+    if (in_two_steps) {
+        const u32 num_vertices =
+            vertex_array_info.vs_input_index_max - vertex_array_info.vs_input_index_min + 1;
+        if (num_vertices > WORKED_OUT_VERTICES) {
+            return false;
+        }
+        WorkVerticesOut(num_vertices);
+    } else
+#endif
+    {
+        curr_shader_manager->ApplyTo(state, accurate_mul);
+        state.Apply();
+    }
 
     if (is_indexed) {
         bool index_u16 = regs.pipeline.index_array.format != 0;
@@ -786,15 +854,29 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
     }
 
 #ifdef __EMSCRIPTEN__
-    // A draw whose program the browser is still compiling is left out, as the Vulkan renderer does
-    // when it compiles shaders asynchronously. One whose program it refused is drawn again with its
-    // vertices worked out here, which takes another program.
+    // While the browser compiles the program of a draw, the draw is done in two steps, whose
+    // programs are ready much sooner. Until they are, it is left out, as the Vulkan renderer does
+    // when it compiles shaders asynchronously. One whose program the browser refused is drawn with
+    // its vertices worked out by the core.
     using ProgramState = ShaderProgramManager::ProgramState;
-    if (const auto program_state = curr_shader_manager->PrepareProgram();
-        program_state != ProgramState::Ready) {
-        vertex_batch.clear();
-        return !accelerate || program_state == ProgramState::Pending;
+    bool in_two_steps = false;
+    if (!accelerate) {
+        if (curr_shader_manager->PrepareProgram(false) != ProgramState::Ready) {
+            vertex_batch.clear();
+            return true;
+        }
+    } else if (const auto program_state = curr_shader_manager->PrepareProgram(true);
+               program_state != ProgramState::Ready) {
+        if (program_state == ProgramState::Refused) {
+            return false;
+        }
+        in_two_steps = curr_shader_manager->PrepareTwoSteps() == ProgramState::Ready;
+        if (!in_two_steps) {
+            return true;
+        }
     }
+#else
+    constexpr bool in_two_steps = false;
 #endif
 
     // Sync the LUTs within the texture buffer
@@ -821,7 +903,7 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
         state.scissor.height = rect.GetHeight();
 
         if (accelerate) {
-            succeeded = AccelerateDrawBatchInternal(is_indexed);
+            succeeded = AccelerateDrawBatchInternal(is_indexed, in_two_steps);
             if (!succeeded) {
                 break;
             }

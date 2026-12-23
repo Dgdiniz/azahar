@@ -155,6 +155,13 @@ bool CheckLinkResult(GLuint program_id, const std::string& debug_name) {
     GLint result = GL_FALSE;
     GLint info_log_length;
     glGetProgramiv(program_id, GL_LINK_STATUS, &result);
+#ifdef __EMSCRIPTEN__
+    // Every question to the browser waits for the commands before it, so one that is only of
+    // interest when something is wrong is not asked otherwise.
+    if (result == GL_TRUE) {
+        return true;
+    }
+#endif
     glGetProgramiv(program_id, GL_INFO_LOG_LENGTH, &info_log_length);
 
     if (info_log_length > 1) {
@@ -248,12 +255,16 @@ GLuint LoadShader(std::string_view source, GLenum type, const std::string& debug
 
 #ifdef __EMSCRIPTEN__
 
-GLuint RequestProgram(std::span<const GLuint> shaders) {
+GLuint RequestProgram(std::span<const GLuint> shaders, std::span<const char* const> kept_outputs) {
     const GLuint program_id = glCreateProgram();
     for (const GLuint shader : shaders) {
         if (shader != 0) {
             glAttachShader(program_id, shader);
         }
+    }
+    if (!kept_outputs.empty()) {
+        glTransformFeedbackVaryings(program_id, static_cast<GLsizei>(kept_outputs.size()),
+                                    kept_outputs.data(), GL_INTERLEAVED_ATTRIBS);
     }
     glLinkProgram(program_id);
     return program_id;

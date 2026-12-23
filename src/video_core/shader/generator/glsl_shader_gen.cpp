@@ -244,6 +244,10 @@ std::string GenerateVertexShader(const ShaderSetup& setup, const PicaVSConfig& c
         out += "void EmitVtx() {}\n";
     } else {
         out += GetVertexInterfaceDeclaration(true, extra.use_clip_planes, separable_shader);
+#ifdef __EMSCRIPTEN__
+        // Kept for the trivial vertex shader when a draw is done in two steps
+        out += "out vec4 raw_position;\n";
+#endif
 
         // output attributes declaration
         for (u32 i = 0; i < config.state.num_outputs; ++i) {
@@ -275,6 +279,9 @@ std::string GenerateVertexShader(const ShaderSetup& setup, const PicaVSConfig& c
                semantic(VSOutputAttributes::POSITION_Y) + ", " +
                semantic(VSOutputAttributes::POSITION_Z) + ", " +
                semantic(VSOutputAttributes::POSITION_W) + ");\n";
+#ifdef __EMSCRIPTEN__
+        out += "    raw_position = vtx_pos;\n";
+#endif
         out += "    vtx_pos = SanitizeVertex(vtx_pos);\n";
         out += "    if (flip_viewport) {\n";
         out += "        vtx_pos.y = -vtx_pos.y;\n";

@@ -223,6 +223,17 @@ Loader::ResultStatus NCCHContainer::OpenFile(const std::string& filepath_, u32 n
     return Loader::ResultStatus::Success;
 }
 
+/// Says whether the contents can be read as they are, whatever the header's mark says: the
+/// extended header names the program the header names only when nothing covers it.
+static bool HasOpenContents(FileUtil::IOFileBase& file, const NCCH_Header& header) {
+    if (!header.extended_header_size) {
+        return false;
+    }
+    ExHeader_Header exheader;
+    return file.ReadAtBytes(&exheader, sizeof(exheader), sizeof(NCCH_Header)) == sizeof(exheader) &&
+           exheader.arm11_system_local_caps.program_id == header.program_id;
+}
+
 Loader::ResultStatus NCCHContainer::LoadHeader() {
     if (has_header) {
         return Loader::ResultStatus::Success;
@@ -261,6 +272,12 @@ Loader::ResultStatus NCCHContainer::LoadHeader() {
     }
 
     LOG_DEBUG(Service_FS, "NCCH type: {}", file->GetType().to_string());
+
+    if (!ncch_header.no_crypto && HasOpenContents(*file, ncch_header)) {
+        LOG_WARNING(Service_FS, "The NCCH is marked as encrypted and its contents are not. "
+                                "Reading it as it is.");
+        ncch_header.no_crypto.Assign(1);
+    }
 
     if (!ncch_header.no_crypto) {
         // Encrypted NCCH are not supported

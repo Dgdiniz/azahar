@@ -11,14 +11,20 @@ layout(location = 0) in mediump vec2 tex_coord;
 layout(location = 0) out lowp vec4 frag_color;
 
 layout(binding = 0) uniform highp sampler2D depth;
+#if HAS_STENCIL_TEXTURE
 layout(binding = 1) uniform lowp usampler2D stencil;
+#endif
 
 void main() {
     mediump vec2 coord = tex_coord * vec2(textureSize(depth, 0));
     mediump ivec2 tex_icoord = ivec2(coord);
     highp uint depth_val =
         uint(texelFetch(depth, tex_icoord, 0).x * (exp2(32.0) - 1.0));
+#if HAS_STENCIL_TEXTURE
     lowp uint stencil_val = texelFetch(stencil, tex_icoord, 0).x;
+#else
+    lowp uint stencil_val = 0u;
+#endif
     highp uvec4 components =
         uvec4(stencil_val, (uvec3(depth_val) >> uvec3(24u, 16u, 8u)) & 0x000000FFu);
     frag_color = vec4(components) / (exp2(8.0) - 1.0);

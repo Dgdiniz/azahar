@@ -47,13 +47,17 @@ static constexpr char fragment_shader_precision_OES[] = R"(
 #if defined(GL_FRAGMENT_PRECISION_HIGH)
 precision highp int;
 precision highp float;
+#if __VERSION__ >= 320
 precision highp samplerBuffer;
 precision highp uimage2D;
+#endif
 #else
 precision mediump int;
 precision mediump float;
+#if __VERSION__ >= 320
 precision mediump samplerBuffer;
 precision mediump uimage2D;
+#endif
 #endif // GL_FRAGMENT_PRECISION_HIGH
 #endif // GL_ES
 )";
@@ -1031,7 +1035,7 @@ void FragmentModule::AppendProcTexShiftOffset(std::string_view v, ProcTexShift m
 void FragmentModule::AppendProcTexClamp(std::string_view var, ProcTexClamp mode) {
     switch (mode) {
     case ProcTexClamp::ToZero:
-        out += fmt::format("{0} = {0} > 1.0 ? 0 : {0};\n", var);
+        out += fmt::format("{0} = {0} > 1.0 ? 0.0 : {0};\n", var);
         break;
     case ProcTexClamp::ToEdge:
         out += fmt::format("{0} = min({0}, 1.0);\n", var);
@@ -1406,6 +1410,7 @@ void FragmentModule::DefineBindingsGL() {
         out += "layout(binding = 7) uniform sampler2D tex_color;\n";
     }
 
+#ifndef __EMSCRIPTEN__
     // Shadow textures
     if (texture_type == TextureType::Shadow2D || texture_type == TextureType::ShadowCube) {
         static constexpr std::array postfixes = {"px", "nx", "py", "ny", "pz", "nz"};
@@ -1418,6 +1423,7 @@ void FragmentModule::DefineBindingsGL() {
     if (config.framebuffer.shadow_rendering) {
         out += "layout(binding = 6, r32ui) uniform uimage2D shadow_buffer;\n\n";
     }
+#endif
 }
 
 void FragmentModule::DefineHelpers() {
@@ -1488,6 +1494,19 @@ bool AreQuaternionsOpposite(vec4 qa, vec4 qb) {
 }
 
 void FragmentModule::DefineShadowHelpers() {
+#ifdef __EMSCRIPTEN__
+    // OpenGL ES 3.0 has no images to keep a shadow map in, so everything is lit.
+    out += R"(
+vec4 shadowTexture(vec2 uv, float w) {
+    return vec4(1.0);
+}
+
+vec4 shadowTextureCube(vec2 uv, float w) {
+    return vec4(1.0);
+}
+)";
+    return;
+#endif
     if (config.framebuffer.shadow_rendering) {
         out += R"(
 uint EncodeShadow(uvec2 pixel) {
@@ -1747,7 +1766,7 @@ void FragmentModule::DefineTexUnitSampler(u32 texture_unit) {
             texture_unit == 2 && config.texture.texture2_use_coord1 ? 1 : texture_unit;
         if (config.texture.texture_border_color[texture_unit].enable_s) {
             out += fmt::format(R"(
-                if (texcoord{}.x < 0 || texcoord{}.x > 1) {{
+                if (texcoord{}.x < 0.0 || texcoord{}.x > 1.0) {{
                     return tex_border_color[{}];
                 }}
                 )",
@@ -1755,7 +1774,7 @@ void FragmentModule::DefineTexUnitSampler(u32 texture_unit) {
         }
         if (config.texture.texture_border_color[texture_unit].enable_t) {
             out += fmt::format(R"(
-                if (texcoord{}.y < 0 || texcoord{}.y > 1) {{
+                if (texcoord{}.y < 0.0 || texcoord{}.y > 1.0) {{
                     return tex_border_color[{}];
                 }}
                 )",

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <string>
 
 #include "common/math_util.h"
 #include "video_core/rasterizer_cache/utils.h"
@@ -21,6 +22,21 @@ namespace OpenGL {
 
 class Driver;
 class Surface;
+
+/// A program that draws over a whole rectangle. It is built when it is first drawn with: there are
+/// sixteen of them, a game uses few, and a browser takes long to build each.
+class BlitProgram {
+public:
+    BlitProgram() = default;
+    explicit BlitProgram(std::string_view frag, std::string_view debug_name);
+
+    operator OGLProgram&();
+
+private:
+    std::string frag;
+    std::string debug_name;
+    OGLProgram program;
+};
 
 class BlitHelper {
 public:
@@ -59,17 +75,17 @@ private:
     OGLSampler linear_sampler;
     OGLSampler nearest_sampler;
 
-    OGLProgram bicubic_program;
-    OGLProgram pass_through_program;
-    OGLProgram scale_force_program;
-    OGLProgram xbrz_program;
-    OGLProgram mmpx_program;
-    OGLProgram gradient_x_program;
-    OGLProgram gradient_y_program;
-    OGLProgram refine_program;
-    OGLProgram d24s8_to_rgba8;
-    OGLProgram d24s8_to_rgba8_ms;
-    std::array<std::array<OGLProgram, 3>, 3> color16_reinterpret;
+    BlitProgram bicubic_program;
+    BlitProgram pass_through_program;
+    BlitProgram scale_force_program;
+    BlitProgram xbrz_program;
+    BlitProgram mmpx_program;
+    BlitProgram gradient_x_program;
+    BlitProgram gradient_y_program;
+    BlitProgram refine_program;
+    BlitProgram d24s8_to_rgba8;
+    BlitProgram d24s8_to_rgba8_ms;
+    std::array<std::array<BlitProgram, 3>, 3> color16_reinterpret;
 
     OGLTexture temp_tex;
     VideoCore::Extent temp_extent{};

@@ -3,6 +3,9 @@
 // Refer to the misc/licenses/gplv2.txt file included.
 
 #include <glad/glad.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten/html5_webgl.h>
+#endif
 #include "common/assert.h"
 #include "common/settings.h"
 #include "video_core/custom_textures/custom_format.h"
@@ -169,6 +172,15 @@ void Driver::CheckExtensionSupport() {
     arb_clear_texture = GLAD_GL_ARB_clear_texture;
     arb_get_texture_sub_image = GLAD_GL_ARB_get_texture_sub_image;
     arb_texture_compression_bptc = GLAD_GL_ARB_texture_compression_bptc;
+#ifdef __EMSCRIPTEN__
+    // A browser gives extensions under names of its own, and only when they are asked for.
+    const auto context = emscripten_webgl_get_current_context();
+    GLAD_GL_EXT_clip_cull_distance =
+        emscripten_webgl_enable_extension(context, "WEBGL_clip_cull_distance");
+    stencil_texture = emscripten_webgl_enable_extension(context, "WEBGL_stencil_texturing");
+#else
+    stencil_texture = true;
+#endif
     clip_cull_distance = !is_gles || GLAD_GL_EXT_clip_cull_distance;
     ext_texture_compression_s3tc = GLAD_GL_EXT_texture_compression_s3tc;
     ext_shader_framebuffer_fetch = GLAD_GL_EXT_shader_framebuffer_fetch;
@@ -177,7 +189,14 @@ void Driver::CheckExtensionSupport() {
     nv_fragment_shader_interlock = GLAD_GL_NV_fragment_shader_interlock;
     intel_fragment_shader_ordering = GLAD_GL_INTEL_fragment_shader_ordering;
     blend_minmax_factor = GLAD_GL_AMD_blend_minmax_factor || GLAD_GL_NV_blend_minmax_factor;
+#ifdef __EMSCRIPTEN__
+    // WebGL 2 is OpenGL ES 3.0. The parts of the renderer that need more go another way or are
+    // left out.
+    is_suitable = GLAD_GL_ES_VERSION_3_0;
+#else
     is_suitable = GLAD_GL_VERSION_4_3 || GLAD_GL_ES_VERSION_3_2;
+#endif
+    geometry_shader = GLAD_GL_VERSION_4_3 || GLAD_GL_ES_VERSION_3_2;
 }
 
 void Driver::FindBugs() {

@@ -49,13 +49,19 @@ OGLSampler CreateSampler(GLenum filter) {
     return sampler;
 }
 
-OGLProgram CreateProgram(std::string_view frag, std::string_view debug_name) {
-    OGLProgram program;
-    program.SetDebugName(debug_name);
-    program.Create(HostShaders::FULL_SCREEN_TRIANGLE_VERT, frag);
-    glProgramUniform2f(program.handle, 0, 1.f, 1.f);
-    glProgramUniform2f(program.handle, 1, 0.f, 0.f);
-    return program;
+/// Sets the rectangle of the source a program draws, as a part of it
+void SetSourceRect(const OGLProgram& program, float scale_x, float scale_y, float offset_x,
+                   float offset_y) {
+#ifdef __EMSCRIPTEN__
+    // OpenGL ES 3.0 gives uniforms no locations in the text, and sets those of the program in use.
+    glUseProgram(program.handle);
+    glUniform2f(glGetUniformLocation(program.handle, "tex_scale"), scale_x, scale_y);
+    glUniform2f(glGetUniformLocation(program.handle, "tex_offset"), offset_x, offset_y);
+    glUseProgram(OpenGLState::GetCurState().draw.shader_program);
+#else
+    glProgramUniform2f(program.handle, 0, scale_x, scale_y);
+    glProgramUniform2f(program.handle, 1, offset_x, offset_y);
+#endif
 }
 
 constexpr std::array COLOR16_FORMATS = {
@@ -71,20 +77,33 @@ std::optional<std::size_t> Color16Index(VideoCore::PixelFormat format) {
 
 } // Anonymous namespace
 
+BlitProgram::BlitProgram(std::string_view frag_, std::string_view debug_name_)
+    : frag{frag_}, debug_name{debug_name_} {}
+
+BlitProgram::operator OGLProgram&() {
+    if (program.handle == 0) {
+        program.SetDebugName(debug_name);
+        program.Create(HostShaders::FULL_SCREEN_TRIANGLE_VERT, frag);
+        SetSourceRect(program, 1.f, 1.f, 0.f, 0.f);
+    }
+    return program;
+}
+
 BlitHelper::BlitHelper(const Driver& driver_)
     : driver{driver_}, linear_sampler{CreateSampler(GL_LINEAR)},
       nearest_sampler{CreateSampler(GL_NEAREST)},
-      bicubic_program{CreateProgram(HostShaders::BICUBIC_FRAG, "BICUBIC_FRAG")},
-      pass_through_program{CreateProgram(HostShaders::PASS_THROUGH_FRAG, "PASS_THROUGH_FRAG")},
-      scale_force_program{CreateProgram(HostShaders::SCALE_FORCE_FRAG, "SCALE_FORCE_FRAG")},
-      xbrz_program{CreateProgram(HostShaders::XBRZ_FREESCALE_FRAG, "XBRZ_FREESCALE_FRAG")},
-      mmpx_program{CreateProgram(HostShaders::MMPX_FRAG, "MMPX_FRAG")},
-      gradient_x_program{CreateProgram(HostShaders::X_GRADIENT_FRAG, "X_GRADIENT_FRAG")},
-      gradient_y_program{CreateProgram(HostShaders::Y_GRADIENT_FRAG, "Y_GRADIENT_FRAG")},
-      refine_program{CreateProgram(HostShaders::REFINE_FRAG, "REFINE_FRAG")},
-      d24s8_to_rgba8{CreateProgram(HostShaders::D24S8_TO_RGBA8_FRAG, "D24S8_TO_RGBA8_FRAG")},
-      d24s8_to_rgba8_ms{
-          CreateProgram(HostShaders::D24S8_TO_RGBA8_MS_FRAG, "D24S8_TO_RGBA8_MS_FRAG")} {
+      bicubic_program{HostShaders::BICUBIC_FRAG, "BICUBIC_FRAG"},
+      pass_through_program{HostShaders::PASS_THROUGH_FRAG, "PASS_THROUGH_FRAG"},
+      scale_force_program{HostShaders::SCALE_FORCE_FRAG, "SCALE_FORCE_FRAG"},
+      xbrz_program{HostShaders::XBRZ_FREESCALE_FRAG, "XBRZ_FREESCALE_FRAG"},
+      mmpx_program{HostShaders::MMPX_FRAG, "MMPX_FRAG"},
+      gradient_x_program{HostShaders::X_GRADIENT_FRAG, "X_GRADIENT_FRAG"},
+      gradient_y_program{HostShaders::Y_GRADIENT_FRAG, "Y_GRADIENT_FRAG"},
+      refine_program{HostShaders::REFINE_FRAG, "REFINE_FRAG"},
+      d24s8_to_rgba8{fmt::format("#define HAS_STENCIL_TEXTURE {:d}\n{}",
+                                 driver.HasStencilTexture(), HostShaders::D24S8_TO_RGBA8_FRAG),
+                     "D24S8_TO_RGBA8_FRAG"},
+      d24s8_to_rgba8_ms{HostShaders::D24S8_TO_RGBA8_MS_FRAG, "D24S8_TO_RGBA8_MS_FRAG"} {
     for (std::size_t src = 0; src < COLOR16_FORMATS.size(); src++) {
         for (std::size_t dst = 0; dst < COLOR16_FORMATS.size(); dst++) {
             if (src == dst) {
@@ -95,8 +114,8 @@ BlitHelper::BlitHelper(const Driver& driver_)
             const std::string source =
                 fmt::format("#define SRC_FORMAT {}\n#define DST_FORMAT {}\n{}", src_name, dst_name,
                             HostShaders::COLOR16_REINTERPRET_FRAG);
-            color16_reinterpret[src][dst] = CreateProgram(
-                source, fmt::format("COLOR16_REINTERPRET_FRAG_{}_TO_{}", src_name, dst_name));
+            color16_reinterpret[src][dst] = BlitProgram{
+                source, fmt::format("COLOR16_REINTERPRET_FRAG_{}_TO_{}", src_name, dst_name)};
         }
     }
     vao.Create();
@@ -126,8 +145,10 @@ bool BlitHelper::ConvertDS24S8ToRGBA8(Surface& source, Surface& dest,
 
     state.texture_units[0].texture_2d = source.Handle(multisample ? 3 : 1);
     state.texture_units[0].target = textarget;
-    state.texture_units[0].sampler = 0;
-    state.texture_units[1].sampler = 0;
+    // OpenGL ES 3.0 gives nothing from a depth texture whose filter is linear, as the textures' own
+    // filters are.
+    state.texture_units[0].sampler = driver.IsOpenGLES() ? nearest_sampler.handle : 0;
+    state.texture_units[1].sampler = driver.IsOpenGLES() ? nearest_sampler.handle : 0;
 
     if (use_texture_view) {
         temp_tex.Create();
@@ -395,7 +416,15 @@ void BlitHelper::FilterXbrz(Surface& surface, const VideoCore::TextureBlit& blit
     SCOPE_EXIT({ prev_state.Apply(); });
     state.texture_units[0].texture_2d = surface.Handle(0);
     state.texture_units[0].target = GL_TEXTURE_2D;
-    glProgramUniform1f(xbrz_program.handle, 2, static_cast<GLfloat>(surface.res_scale));
+    const OGLProgram& program = xbrz_program;
+#ifdef __EMSCRIPTEN__
+    glUseProgram(program.handle);
+    glUniform1f(glGetUniformLocation(program.handle, "scale"),
+                static_cast<GLfloat>(surface.res_scale));
+    glUseProgram(OpenGLState::GetCurState().draw.shader_program);
+#else
+    glProgramUniform1f(program.handle, 2, static_cast<GLfloat>(surface.res_scale));
+#endif
     SetParams(xbrz_program, surface.RealExtent(false), blit.src_rect);
     Draw(xbrz_program, surface.Handle(), draw_fbo.handle, blit.dst_level, blit.dst_rect);
 }
@@ -411,13 +440,12 @@ void BlitHelper::FilterMMPX(Surface& surface, const VideoCore::TextureBlit& blit
 
 void BlitHelper::SetParams(OGLProgram& program, const VideoCore::Extent& src_extent,
                            Common::Rectangle<u32> src_rect) {
-    glProgramUniform2f(
-        program.handle, 0,
+    SetSourceRect(
+        program,
         static_cast<float>(src_rect.right - src_rect.left) / static_cast<float>(src_extent.width),
-        static_cast<float>(src_rect.top - src_rect.bottom) / static_cast<float>(src_extent.height));
-    glProgramUniform2f(program.handle, 1,
-                       static_cast<float>(src_rect.left) / static_cast<float>(src_extent.width),
-                       static_cast<float>(src_rect.bottom) / static_cast<float>(src_extent.height));
+        static_cast<float>(src_rect.top - src_rect.bottom) / static_cast<float>(src_extent.height),
+        static_cast<float>(src_rect.left) / static_cast<float>(src_extent.width),
+        static_cast<float>(src_rect.bottom) / static_cast<float>(src_extent.height));
 }
 
 void BlitHelper::Draw(OGLProgram& program, GLuint dst_tex, GLuint dst_fbo, u32 dst_level,

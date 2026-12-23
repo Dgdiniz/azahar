@@ -10,13 +10,17 @@ static constexpr char fragment_shader_precision_OES[] = R"(
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp int;
 precision highp float;
+#if __VERSION__ >= 320
 precision highp samplerBuffer;
 precision highp uimage2D;
+#endif
 #else
 precision mediump int;
 precision mediump float;
+#if __VERSION__ >= 320
 precision mediump samplerBuffer;
 precision mediump uimage2D;
+#endif
 #endif // GL_FRAGMENT_PRECISION_HIGH
 #endif
 )";

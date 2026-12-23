@@ -272,8 +272,12 @@ public:
         profile = Pica::Shader::Profile{
             .has_separable_shaders = separable,
             .has_clip_planes = driver.HasClipCullDistance(),
-            .has_geometry_shader = true,
+            .has_geometry_shader = driver.HasGeometryShader(),
+#ifdef __EMSCRIPTEN__
+            .has_custom_border_color = false,
+#else
             .has_custom_border_color = true,
+#endif
             .has_fragment_shader_interlock = driver.HasArbFragmentShaderInterlock(),
             // TODO: This extension requires GLSL 450 / OpenGL 4.5 context.
             .has_fragment_shader_barycentric = false,
@@ -345,7 +349,8 @@ public:
 
         // Enable the geometry-shader only if we are actually doing per-fragment lighting
         // and care about proper quaternions. Otherwise just use standard vertex+fragment shaders.
-        const bool use_geometry_shader = !config.state.lighting_disable;
+        const bool use_geometry_shader =
+            profile.has_geometry_shader && !config.state.lighting_disable;
 
         res.use_clip_planes = profile.has_clip_planes;
         res.use_geometry_shader = use_geometry_shader;
@@ -400,6 +405,12 @@ void ShaderProgramManager::UseTrivialVertexShader() {
 }
 
 void ShaderProgramManager::UseFixedGeometryShader(const Pica::RegsInternal& regs) {
+    // Without one, the quaternions of a triangle keep the signs its vertices give them.
+    if (!impl->profile.has_geometry_shader) {
+        UseTrivialGeometryShader();
+        return;
+    }
+
     PicaFixedGSConfig gs_config(regs);
     ExtraFixedGSConfig extra{
         .use_clip_planes = driver.HasClipCullDistance(),

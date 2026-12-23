@@ -104,6 +104,16 @@ public:
         return clip_cull_distance;
     }
 
+    /// Returns true if a program can read the stencil of a texture
+    bool HasStencilTexture() const {
+        return stencil_texture;
+    }
+
+    /// Returns true if the implementation supports geometry shaders
+    bool HasGeometryShader() const {
+        return geometry_shader;
+    }
+
     /// Returns true if the implementation supports (EXT/ARM)_shader_framebuffer_fetch
     bool HasShaderFramebufferFetch() const {
         return ext_shader_framebuffer_fetch || arm_shader_framebuffer_fetch;
@@ -152,6 +162,8 @@ private:
     bool arb_clear_texture{};
     bool arb_get_texture_sub_image{};
     bool clip_cull_distance{};
+    bool geometry_shader{};
+    bool stencil_texture{};
     bool ext_texture_compression_s3tc{};
     bool arb_texture_compression_bptc{};
     bool arm_shader_framebuffer_fetch{};

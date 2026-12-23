@@ -51,15 +51,21 @@ inline GLenum TextureMinFilterMode(TextureFilter min, TextureFilter mip) {
 }
 
 inline GLenum WrapMode(Pica::TexturingRegs::TextureConfig::WrapMode mode) {
+#ifdef __EMSCRIPTEN__
+    // OpenGL ES 3.0 has no border: the fragment shader draws its color (has_custom_border_color).
+    constexpr GLenum clamp_to_border = GL_CLAMP_TO_EDGE;
+#else
+    constexpr GLenum clamp_to_border = GL_CLAMP_TO_BORDER;
+#endif
     static constexpr std::array<GLenum, 8> wrap_mode_table{{
         GL_CLAMP_TO_EDGE,   // WrapMode::ClampToEdge
-        GL_CLAMP_TO_BORDER, // WrapMode::ClampToBorder
+        clamp_to_border,    // WrapMode::ClampToBorder
         GL_REPEAT,          // WrapMode::Repeat
         GL_MIRRORED_REPEAT, // WrapMode::MirroredRepeat
         // TODO(wwylele): ClampToEdge2 and ClampToBorder2 are not properly implemented here. See the
         // comments in enum WrapMode.
         GL_CLAMP_TO_EDGE,   // WrapMode::ClampToEdge2
-        GL_CLAMP_TO_BORDER, // WrapMode::ClampToBorder2
+        clamp_to_border,    // WrapMode::ClampToBorder2
         GL_REPEAT,          // WrapMode::Repeat2
         GL_REPEAT,          // WrapMode::Repeat3
     }};

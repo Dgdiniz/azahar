@@ -7,6 +7,7 @@
 #include "audio_core/audio_types.h"
 #include "audio_core/libretro_sink.h"
 #include "common/scm_rev.h"
+#include "core/core_timing.h"
 #include "core_settings.h"
 #include "emu_window/libretro_window.h"
 #include "environment.h"
@@ -320,7 +321,7 @@ void retro_set_input_state(retro_input_state_t cb) {
 }
 
 void retro_get_system_av_info(struct retro_system_av_info* info) {
-    info->timing.fps = 60.0;
+    info->timing.fps = SCREEN_REFRESH_RATE;
     info->timing.sample_rate = AudioCore::native_sample_rate;
 
     // Compute geometry from current settings so the frontend allocates the

@@ -15,6 +15,7 @@
 #include "citra_libretro/video_views.h"
 #include "common/settings.h"
 #include "core/3ds.h"
+#include "core/core_timing.h"
 #ifdef ENABLE_OPENGL
 #include "video_core/renderer_opengl/gl_state.h"
 #endif
@@ -314,7 +315,7 @@ void EmuWindow_LibRetro::UpdateLayout() {
 
     // Update Libretro with our status
     struct retro_system_av_info info{};
-    info.timing.fps = 60.0;
+    info.timing.fps = SCREEN_REFRESH_RATE;
     info.timing.sample_rate = AudioCore::native_sample_rate;
     info.geometry.aspect_ratio = (float)baseX / (float)baseY;
     info.geometry.base_width = baseX;

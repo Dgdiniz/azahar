@@ -1279,6 +1279,15 @@ u8 Module::GetStateCode() {
 }
 
 std::pair<u32, u64> Module::GenerateConsoleUniqueId() const {
+#ifdef __EMSCRIPTEN__
+    // The page that hosts the core keeps the games' saves and not the console's own memory, so a
+    // random number would make every start another console, and a game that keeps its console's
+    // number in its save could take the save for another console's.
+    constexpr u32 fixed_random_number = 0x3D5A;
+    constexpr u64 fixed_friend_code_seed = 0x1A2B3C4D5;
+    return std::make_pair(fixed_random_number,
+                          fixed_friend_code_seed | (static_cast<u64>(fixed_random_number) << 48));
+#else
     CryptoPP::AutoSeededRandomPool rng;
     const u32 random_number = rng.GenerateWord32(0, 0xFFFF);
 
@@ -1295,6 +1304,7 @@ std::pair<u32, u64> Module::GenerateConsoleUniqueId() const {
         (local_friend_code_seed & 0x3FFFFFFFF) | (static_cast<u64>(random_number) << 48);
 
     return std::make_pair(random_number, console_id);
+#endif
 }
 
 Result Module::SetConsoleUniqueId(u32 random_number, u64 console_id) {
@@ -1420,6 +1430,11 @@ u64 MacToU64(const std::string& mac) {
 }
 
 std::string GenerateRandomMAC() {
+#ifdef __EMSCRIPTEN__
+    // One console at every start, as its number is: see GenerateConsoleUniqueId. The first
+    // address of one of the ranges below.
+    return MacToString(u64{0x182A7B000001ULL});
+#else
     static const std::array<std::pair<u64, u64>, 16> ranges = {{
         {0x182A7B000000ULL, 0x182A7BFFFFFFULL},
         {0x2C10C1000000ULL, 0x2C10C1FFFFFFULL},
@@ -1443,6 +1458,7 @@ std::string GenerateRandomMAC() {
     u64 mac = range.first +
               rng.GenerateWord32(0, static_cast<CryptoPP::word32>(range.second - range.first));
     return MacToString(mac);
+#endif
 }
 
 } // namespace Service::CFG

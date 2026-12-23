@@ -912,7 +912,7 @@ void RegisterCoreOptions(void) {
 
 static void ParseCpuOptions(void) {
     Settings::values.use_cpu_jit =
-#ifdef IOS
+#if defined(IOS) || defined(__EMSCRIPTEN__)
         false;
 #else
         LibRetro::FetchVariable(config::cpu::use_cpu_jit, config::enabled) == config::enabled;
@@ -1287,6 +1287,13 @@ void ParseCoreOptions(void) {
     ParseLayoutOptions();
     ParseStorageOptions();
     ParseInputOptions();
+
+#ifdef __EMSCRIPTEN__
+    // A thread for each request would wait for the page, which is busy while a frame runs.
+    Settings::values.deterministic_async_operations = true;
+    // WebGL hands out no compiled programs to keep.
+    Settings::values.use_disk_shader_cache = false;
+#endif
 }
 
 } // namespace LibRetro

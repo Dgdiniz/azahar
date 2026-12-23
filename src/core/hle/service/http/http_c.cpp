@@ -500,6 +500,7 @@ void Context::MakeRequestNonSSL(httplib::Request& request, const Common::URLInfo
 
 void Context::MakeRequestSSL(httplib::Request& request, const Common::URLInfo& url_info,
                              std::vector<Context::RequestHeader>& pending_headers) {
+#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
     httplib::Error error{-1};
     X509* cert = nullptr;
     EVP_PKEY* key = nullptr;
@@ -554,6 +555,10 @@ void Context::MakeRequestSSL(httplib::Request& request, const Common::URLInfo& u
         LOG_DEBUG(Service_HTTP, "Request successful");
         state = RequestState::ReceivingBody;
     }
+#else
+    LOG_ERROR(Service_HTTP, "Request failed: this build has no encrypted connections");
+    state = RequestState::Completed;
+#endif
 
     FinishTransfer();
 }

@@ -24,8 +24,10 @@
 #ifdef ENABLE_OPENGL
 /// LibRetro expects a "default" GL state.
 void ResetGLState() {
-    // Reset internal state.
+    // Reset internal state. The depth test is turned on below: said here too, or a later state
+    // that wants it off would find it off already and leave it on.
     OpenGL::OpenGLState state{};
+    state.depth.test_enabled = true;
     state.Apply();
 
     // Clean up global state.
@@ -48,7 +50,9 @@ void ResetGLState() {
     glBlendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ZERO);
     glBlendColor(0, 0, 0, 0);
 
-    glDisable(GL_COLOR_LOGIC_OP);
+    if (!Settings::values.use_gles) {
+        glDisable(GL_COLOR_LOGIC_OP);
+    }
 
     glDisable(GL_DITHER);
 

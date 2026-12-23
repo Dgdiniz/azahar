@@ -5,6 +5,9 @@
 #pragma once
 
 #include <memory>
+#ifdef __EMSCRIPTEN__
+#include <unordered_map>
+#endif
 #include "video_core/rasterizer_interface.h"
 
 namespace Frontend {
@@ -95,5 +98,15 @@ private:
     bool strict_context_required;
     class Impl;
     std::unique_ptr<Impl> impl;
+
+#ifdef __EMSCRIPTEN__
+    /**
+     * Loading a savestate builds the renderer again, in the same context. What the managers of the
+     * old one had stays here meanwhile, by title, for those of the new one: asked for once more, a
+     * browser would take a few frames to give the programs, and the first picture after each load
+     * would have nothing drawn in it.
+     */
+    static std::unordered_map<u64, std::unique_ptr<Impl>> kept;
+#endif
 };
 } // namespace OpenGL

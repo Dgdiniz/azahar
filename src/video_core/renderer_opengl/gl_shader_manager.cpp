@@ -12,6 +12,7 @@
 #include <variant>
 #include "common/hash.h"
 #include "common/settings.h"
+#include "core/core.h"
 #include "core/frontend/emu_window.h"
 #include "video_core/pica/shader_setup.h"
 #include "video_core/renderer_opengl/gl_driver.h"
@@ -404,10 +405,31 @@ public:
 ShaderProgramManager::ShaderProgramManager(Frontend::EmuWindow& emu_window_, const Driver& driver_,
                                            u64 title_id, bool separable, bool color_truncation)
     : emu_window{emu_window_}, driver{driver_},
-      strict_context_required{emu_window.StrictContextRequired()},
-      impl{std::make_unique<Impl>(driver_, title_id, separable, color_truncation)} {}
+      strict_context_required{emu_window.StrictContextRequired()} {
+#ifdef __EMSCRIPTEN__
+    if (auto node = kept.extract(title_id);
+        node && node.mapped()->separable == separable &&
+        node.mapped()->accurate_color_truncation == color_truncation) {
+        impl = std::move(node.mapped());
+        return;
+    }
+#endif
+    impl = std::make_unique<Impl>(driver_, title_id, separable, color_truncation);
+}
 
+#ifdef __EMSCRIPTEN__
+std::unordered_map<u64, std::unique_ptr<ShaderProgramManager::Impl>> ShaderProgramManager::kept;
+
+ShaderProgramManager::~ShaderProgramManager() {
+    using SaveStateStatus = Core::System::SaveStateStatus;
+    if (Core::System::GetInstance().GetSaveStateStatus() == SaveStateStatus::LOADING) {
+        const u64 title_id = GetProgramID();
+        kept.insert_or_assign(title_id, std::move(impl));
+    }
+}
+#else
 ShaderProgramManager::~ShaderProgramManager() = default;
+#endif
 
 bool ShaderProgramManager::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
                                                        Pica::ShaderSetup& setup,

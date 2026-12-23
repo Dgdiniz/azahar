@@ -94,6 +94,7 @@ void ARM_FastInterp::Run() {
         }
         if (!cache_hit) {
             DecodeBlockInto(block, pc);
+            cache_.MarkCode(block->start_pc, block->end_pc);
         }
 
         u64 executed = ExecuteBlock(block);
@@ -159,6 +160,7 @@ void ARM_FastInterp::Step() {
         term.cond = 0xE;
         block->inst_count = slot + 1;
         block->end_pc = pc + 4;
+        cache_.MarkCode(pc, pc + 4);
     }
 
     u64 executed = ExecuteBlock(block);

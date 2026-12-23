@@ -676,10 +676,14 @@ private:
                     condition = GetUniformBool(instr.flow_control.bool_uniform_id, invert_test);
                 }
 
+                const u32 dest_offset = instr.flow_control.dest_offset.Value();
+                const bool goes_back = dest_offset <= offset;
+                jumps_back |= goes_back;
+
                 shader.AddLine("if ({}) {{", condition);
                 ++shader.scope;
-                shader.AddLine("{{ jmp_to = {}u; break; }}",
-                               instr.flow_control.dest_offset.Value());
+                shader.AddLine("{{ jmp_to = {}u; {}break; }}", dest_offset,
+                               goes_back ? "jmp_back = true; " : "");
 
                 --shader.scope;
                 shader.AddLine("}}");
@@ -823,6 +827,34 @@ private:
         return program_counter;
     }
 
+    /**
+     * Compiles a subroutine with jumps: the code between two labels is a block, and the blocks
+     * stand in order. A jump leaves its block, and the blocks before its destination are passed
+     * over.
+     * @param labels where the blocks start.
+     * @param end the return point of the subroutine.
+     * @param in_loop whether a loop goes around the blocks, for a jump back.
+     */
+    void CompileBlocks(std::set<u32> labels, u32 end, bool in_loop) {
+        for (auto label : labels) {
+            shader.AddLine("if ({}jmp_to <= {}u) do {{", in_loop ? "!jmp_back && " : "", label);
+            ++shader.scope;
+
+            auto next_it = labels.lower_bound(label + 1);
+            u32 next_label = next_it == labels.end() ? end : *next_it;
+
+            u32 compile_end = CompileRange(label, next_label);
+            if (compile_end > next_label && compile_end != PROGRAM_END) {
+                // This happens only when there is a label inside a IF/LOOP block
+                shader.AddLine("{{ jmp_to = {}u; break; }}", compile_end);
+                labels.emplace(compile_end);
+            }
+
+            --shader.scope;
+            shader.AddLine("}} while (false);");
+        }
+    }
+
     void Generate() {
         if (sanitize_mul) {
             shader.AddLine("vec4 sanitize_mul(vec4 lhs, vec4 rhs) {{");
@@ -877,34 +909,22 @@ private:
             } else {
                 labels.insert(subroutine.begin);
                 shader.AddLine("uint jmp_to = {}u;", subroutine.begin);
-                shader.AddLine("while (true) {{");
-                ++shader.scope;
 
-                shader.AddLine("switch (jmp_to) {{");
-
-                for (auto label : labels) {
-                    shader.AddLine("case {}u: {{", label);
+                // Without a jump back the blocks run once. The switch in a loop that would serve
+                // for both is refused by Direct3D's compiler, which a browser on Windows uses.
+                const ShaderWriter before = shader;
+                jumps_back = false;
+                CompileBlocks(labels, subroutine.end, false);
+                if (jumps_back) {
+                    shader = before;
+                    shader.AddLine("bool jmp_back = true;");
+                    shader.AddLine("while (jmp_back) {{");
                     ++shader.scope;
-
-                    auto next_it = labels.lower_bound(label + 1);
-                    u32 next_label = next_it == labels.end() ? subroutine.end : *next_it;
-
-                    u32 compile_end = CompileRange(label, next_label);
-                    if (compile_end > next_label && compile_end != PROGRAM_END) {
-                        // This happens only when there is a label inside a IF/LOOP block
-                        shader.AddLine("{{ jmp_to = {}u; break; }}", compile_end);
-                        labels.emplace(compile_end);
-                    }
-
+                    shader.AddLine("jmp_back = false;");
+                    CompileBlocks(labels, subroutine.end, true);
                     --shader.scope;
                     shader.AddLine("}}");
                 }
-
-                shader.AddLine("default: return false;");
-                shader.AddLine("}}");
-
-                --shader.scope;
-                shader.AddLine("}}");
 
                 shader.AddLine("return false;");
             }
@@ -924,6 +944,9 @@ private:
     const RegGetter& inputreg_getter;
     const RegGetter& outputreg_getter;
     const bool sanitize_mul;
+
+    /// Set when a jump to an earlier instruction, or to itself, is compiled.
+    bool jumps_back = false;
 
     ShaderWriter shader;
 };

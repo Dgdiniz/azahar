@@ -305,10 +305,16 @@ bool System::LoadStateBuffer(std::span<const u8> buffer) {
     }
     std::string revision = fmt::format("{:02x}", fmt::join(header.revision, ""));
     if (revision != Common::g_scm_rev) {
+#ifdef __EMSCRIPTEN__
+        // Most changes to the core leave its savestates as they are. The page keeps which build
+        // wrote each one, and gives the core only those of builds whose savestates open in it.
+        LOG_WARNING(Core, "Save state created from another revision ({})", revision);
+#else
         LOG_ERROR(Core,
                   "Save state file created from a different revision (core: {}, savestate: {})",
                   Common::g_scm_rev, revision);
         return false;
+#endif
     }
 
     LoadStateData(buffer.subspan(sizeof(CSTHeader)));

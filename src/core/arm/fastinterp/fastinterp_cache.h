@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstring>
+#include <deque>
 #include "core/arm/fastinterp/fastinterp_types.h"
 
 namespace Core::FastInterp {
@@ -17,8 +18,9 @@ namespace Core::FastInterp {
 // O(1) lookups with no per-entry allocation), with LRU replacement.
 
 /// Number of sets in the cache (power of 2)
-/// 4096 sets * 4 ways * ~660 bytes per block = ~10MB cache
-constexpr size_t CACHE_SETS = 4096;
+/// 16384 sets * 4 ways * ~660 bytes per block = ~43MB cache once every entry has had a block:
+/// a large game runs some 18000 of them in one scene. Memory is taken as the entries fill.
+constexpr size_t CACHE_SETS = 16384;
 
 /// Number of ways per set (associativity)
 constexpr size_t CACHE_WAYS = 4;
@@ -39,7 +41,7 @@ public:
     /// Clear all cache entries
     void Clear() {
         tags_.fill(INVALID_TAG);
-        for (auto& block : blocks_) {
+        for (auto& block : pool_) {
             block.inst_count = 0;
             block.chain_target = nullptr; // Prevent dangling pointers
         }
@@ -83,10 +85,10 @@ public:
             if (tags_[i] == INVALID_TAG) {
                 continue;
             }
-            if (blocks_[i].start_pc < end_addr && blocks_[i].end_pc > start_addr) {
+            if (blocks_[i]->start_pc < end_addr && blocks_[i]->end_pc > start_addr) {
                 tags_[i] = INVALID_TAG;
-                blocks_[i].inst_count = 0;
-                blocks_[i].chain_target = nullptr;
+                blocks_[i]->inst_count = 0;
+                blocks_[i]->chain_target = nullptr;
             }
         }
         // Every block overlapping a page fully inside the range was invalidated
@@ -107,7 +109,7 @@ public:
         for (u32 way = 0; way < CACHE_WAYS; ++way) {
             if (tags_[base + way] == pc) {
                 UpdateLRU(set_idx, way);
-                return &blocks_[base + way];
+                return blocks_[base + way];
             }
         }
         return nullptr;
@@ -122,13 +124,16 @@ public:
             if (tags_[base + way] == pc) {
                 UpdateLRU(set_idx, way);
                 was_hit = true;
-                return &blocks_[base + way];
+                return blocks_[base + way];
             }
         }
 
         was_hit = false;
         u32 victim_way = GetLRUVictim(set_idx);
-        BasicBlock& block = blocks_[base + victim_way];
+        if (blocks_[base + victim_way] == nullptr) {
+            blocks_[base + victim_way] = &pool_.emplace_back();
+        }
+        BasicBlock& block = *blocks_[base + victim_way];
 
         tags_[base + victim_way] = pc;
         block.start_pc = pc;
@@ -181,7 +186,8 @@ private:
     // the blocks (structure-of-arrays): a 4-way set probe touches one cache
     // line of tags instead of 4 far-apart block headers.
     std::array<u32, CACHE_SIZE> tags_;
-    std::array<BasicBlock, CACHE_SIZE> blocks_;
+    std::array<BasicBlock*, CACHE_SIZE> blocks_{}; // In pool_, or nullptr if never used
+    std::deque<BasicBlock> pool_;
     std::array<u8, CACHE_SETS> lru_state_;
 
     /// One bit per 4KB guest page that may hold decoded blocks (conservative:

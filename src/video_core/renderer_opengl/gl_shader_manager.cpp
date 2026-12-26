@@ -359,6 +359,23 @@ public:
     /// The programs by the handles of their two shaders. Several configurations of the console give
     /// the same shaders, and one program is enough for all of them.
     std::unordered_map<u64, RequestedProgram> requested_programs;
+
+    /// A vertex shader of the console, where the browser is waited for
+    struct WaitedVertexShader {
+        std::size_t length = 0;   ///< Of its text
+        std::size_t programs = 0; ///< Those waited for with it and a fragment shader of the console
+    };
+    std::unordered_map<GLuint, WaitedVertexShader> waited_vertex_shaders;
+
+    /// Over Direct3D a browser compiles a vertex shader again for each fragment shader it is linked
+    /// with. Firefox takes 40 ms for a program with one of 6,600 characters, most of them for the
+    /// fragment shader, but 200 with one of 20,000 and 740 with one of 45,700. In two steps it
+    /// takes that once for each vertex shader and then 30 ms for each fragment shader, and drawing
+    /// takes longer. So a long vertex shader is waited for in whole programs only until this many
+    /// characters of it were compiled, and one of any other length always.
+    static constexpr std::size_t LONG_VERTEX_SHADER = 12000;
+    static constexpr std::size_t WAITED_CHARACTERS = 45000;
+
     /// Those the browser is still to be asked for
     std::vector<u64> waiting_programs;
     /// Those the browser is compiling
@@ -376,6 +393,7 @@ public:
                                              "texcoord1",    "texcoord2",     "texcoord0_w",
                                              "normquat",     "view"};
 
+    bool IsWorthWaitingFor(u64 key);
     ProgramState Prepare(u64 key, bool has_parallel_compile, bool urgent);
     void Request(u64 key);
     ProgramState Finish(u64 key);
@@ -443,6 +461,12 @@ bool ShaderProgramManager::UseProgrammableVertexShader(const Pica::RegsInternal&
         return false;
     impl->current.vs = handle;
     impl->current.vs_hash = hash;
+
+#ifdef __EMSCRIPTEN__
+    if (result) {
+        impl->waited_vertex_shaders[handle].length = result->size();
+    }
+#endif
 
     // Save VS to the disk cache if its a new shader
     if (result) {
@@ -545,6 +569,27 @@ void ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
 }
 
 #ifdef __EMSCRIPTEN__
+bool ShaderProgramManager::Impl::IsWorthWaitingFor(u64 key) {
+    if (requested_programs.contains(key)) {
+        return true;
+    }
+    auto& shader = waited_vertex_shaders[static_cast<GLuint>(key >> 32)];
+    if (shader.length < LONG_VERTEX_SHADER) {
+        return true;
+    }
+    if ((shader.programs + 1) * shader.length <= WAITED_CHARACTERS) {
+        shader.programs++;
+        return true;
+    }
+    // With either step refused, the whole program is the only way to draw.
+    const auto is_refused = [this](GLuint vs, GLuint fs) {
+        const auto it = requested_programs.find(ProgramKey(vs, fs));
+        return it != requested_programs.end() && it->second.state == ProgramState::Refused;
+    };
+    return is_refused(static_cast<GLuint>(key >> 32), no_fragments.handle) ||
+           is_refused(trivial_vertex_shader.Get(), static_cast<GLuint>(key));
+}
+
 ShaderProgramManager::ProgramState ShaderProgramManager::Impl::Prepare(u64 key,
                                                                        bool has_parallel_compile,
                                                                        bool urgent) {
@@ -590,8 +635,12 @@ ShaderProgramManager::ProgramState ShaderProgramManager::Impl::Finish(u64 key) {
 }
 
 ShaderProgramManager::ProgramState ShaderProgramManager::PrepareProgram(bool urgent) {
-    return impl->Prepare(Impl::ProgramKey(impl->current.vs, impl->current.fs),
-                         driver.HasParallelShaderCompile(), urgent);
+    const u64 key = Impl::ProgramKey(impl->current.vs, impl->current.fs);
+    const bool has_parallel_compile = driver.HasParallelShaderCompile();
+    if (!has_parallel_compile && !urgent && !impl->IsWorthWaitingFor(key)) {
+        return ProgramState::Pending;
+    }
+    return impl->Prepare(key, has_parallel_compile, urgent);
 }
 
 ShaderProgramManager::ProgramState ShaderProgramManager::PrepareTwoSteps() {

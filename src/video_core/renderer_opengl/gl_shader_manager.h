@@ -73,6 +73,9 @@ public:
      * to seconds, and the page would stand still meanwhile.
      * The browser is asked at the end of the frame, for the `urgent` ones first: those whose draws
      * are left out until they are ready.
+     * A browser that cannot say when a program is ready, as Firefox, is waited for at once. One
+     * that would take it too long, for a long vertex shader, stays Pending and is never asked for:
+     * its draws are done in two steps.
      */
     ProgramState PrepareProgram(bool urgent);
 

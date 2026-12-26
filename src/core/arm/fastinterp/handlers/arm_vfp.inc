@@ -285,18 +285,9 @@ handle_VcmpzD:
 handle_VcvtSToInt:
     CHECK_COND();
     {
-        float val = VFP_S_READ(inst->vfp.sm);
-        // VCVT truncates towards zero; the cast does that directly. Out-of-range/NaN
-        // values rely on ARM64 fcvtzs/fcvtzu saturation, matching VFP semantics.
-        s32 result;
-        if (inst->vfp.flags & 1) {
-            // Unsigned
-            result = static_cast<s32>(static_cast<u32>(val));
-        } else {
-            // Signed
-            result = static_cast<s32>(val);
-        }
-        VFP_S_WRITE_U32(inst->vfp.sd, static_cast<u32>(result));
+        const float val = VFP_S_READ(inst->vfp.sm);
+        VFP_S_WRITE_U32(inst->vfp.sd, inst->vfp.flags & 1 ? ToInteger<u32>(val)
+                                                          : static_cast<u32>(ToInteger<s32>(val)));
     }
     ADVANCE_AND_DISPATCH();
 
@@ -329,18 +320,9 @@ handle_VcvtSToD:
 handle_VcvtDToInt:
     CHECK_COND();
     {
-        double val = VFP_D_READ(inst->vfp.sm);
-        // VCVT truncates towards zero; the cast does that directly. Out-of-range/NaN
-        // values rely on ARM64 fcvtzs/fcvtzu saturation, matching VFP semantics.
-        s32 result;
-        if (inst->vfp.flags & 1) {
-            // Unsigned
-            result = static_cast<s32>(static_cast<u32>(val));
-        } else {
-            // Signed
-            result = static_cast<s32>(val);
-        }
-        VFP_S_WRITE_U32(inst->vfp.sd, static_cast<u32>(result));
+        const double val = VFP_D_READ(inst->vfp.sm);
+        VFP_S_WRITE_U32(inst->vfp.sd, inst->vfp.flags & 1 ? ToInteger<u32>(val)
+                                                          : static_cast<u32>(ToInteger<s32>(val)));
     }
     ADVANCE_AND_DISPATCH();
 

@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 #include "common/atomic_ops.h"
 #include "common/logging/log.h"
@@ -22,6 +23,22 @@ namespace Core::FastInterp {
 // only if the guest runs without a page table), so the MEM_* fast paths and the
 // unmapped-PC check never need a null test on the array itself.
 static u8* empty_page_table[1 << (32 - FASTINTERP_PAGE_BITS)];
+
+/// Rounds towards zero as VCVT does: a value out of range gives the closest integer there is, and
+/// NaN gives 0. A cast by itself does so in AArch64 code, but not in x86 or WebAssembly code.
+template <typename Integer, typename Float>
+static Integer ToInteger(Float value) {
+    using Limits = std::numeric_limits<Integer>;
+    constexpr Float lowest = static_cast<Float>(Limits::min());
+    constexpr Float over = static_cast<Float>(Limits::max() / 2 + 1) * 2; // the highest plus one
+    if (value >= over) {
+        return Limits::max();
+    }
+    if (value >= lowest) {
+        return static_cast<Integer>(value);
+    }
+    return std::isnan(value) ? 0 : Limits::min();
+}
 
 // Included inside the namespace: the macros reference LazyFlags and CondPassed.
 #ifdef __aarch64__

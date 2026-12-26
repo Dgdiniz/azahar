@@ -580,6 +580,14 @@ if (NOT MSVC)
         arm/fastinterp/fastinterp_decode.cpp
         arm/fastinterp/fastinterp_flags.h
         arm/fastinterp/fastinterp_types.h
+        arm/fastinterp/wasm/compiler.cpp
+        arm/fastinterp/wasm/compiler.h
+        arm/fastinterp/wasm/recompiler.cpp
+        arm/fastinterp/wasm/recompiler.h
+        arm/fastinterp/wasm/region.cpp
+        arm/fastinterp/wasm/region.h
+        arm/fastinterp/wasm/wasm_code.cpp
+        arm/fastinterp/wasm/wasm_code.h
     )
 endif()
 

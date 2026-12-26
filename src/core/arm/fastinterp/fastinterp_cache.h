@@ -86,6 +86,9 @@ public:
                 continue;
             }
             if (blocks_[i]->start_pc < end_addr && blocks_[i]->end_pc > start_addr) {
+#ifdef FASTINTERP_RECOMPILER
+                Release(i);
+#endif
                 tags_[i] = INVALID_TAG;
                 blocks_[i]->inst_count = 0;
                 blocks_[i]->chain_target = nullptr;
@@ -134,6 +137,10 @@ public:
             blocks_[base + victim_way] = &pool_.emplace_back();
         }
         BasicBlock& block = *blocks_[base + victim_way];
+#ifdef FASTINTERP_RECOMPILER
+        Release(base + victim_way);
+        block.run_limit = COMPILE_THRESHOLD;
+#endif
 
         tags_[base + victim_way] = pc;
         block.start_pc = pc;
@@ -146,6 +153,25 @@ public:
         UpdateLRU(set_idx, victim_way);
         return &block;
     }
+
+#ifdef FASTINTERP_RECOMPILER
+    /// Look up a block without noting that it's used
+    BasicBlock* Find(u32 pc) {
+        const u32 base = GetSetIndex(pc) * CACHE_WAYS;
+        for (u32 way = 0; way < CACHE_WAYS; ++way) {
+            if (tags_[base + way] == pc) {
+                return blocks_[base + way];
+            }
+        }
+        return nullptr;
+    }
+
+    /// Set what to call before a block that is part of compiled code is discarded
+    void SetReleaser(void (*releaser)(void* context, BasicBlock* block), void* context) {
+        releaser_ = releaser;
+        releaser_context_ = context;
+    }
+#endif
 
 private:
     /// Hash a PC to a set index. Multiply-xor-shift spreads the aligned,
@@ -172,6 +198,19 @@ private:
     /// Get LRU victim for eviction
     u32 GetLRUVictim(u32 set_idx) {
         u8 lru = lru_state_[set_idx];
+#ifdef FASTINTERP_RECOMPILER
+        // Compiled code doesn't come here for the blocks it's made of, so their use isn't noted:
+        // the others go first
+        for (const u8 used : {lru, u8{0}}) {
+            for (u32 way = 0; way < CACHE_WAYS; ++way) {
+                const u32 i = set_idx * CACHE_WAYS + way;
+                if (!(used & (1 << way)) &&
+                    (tags_[i] == INVALID_TAG || !blocks_[i]->IsCompiled())) {
+                    return way;
+                }
+            }
+        }
+#endif
         // Find first way that wasn't recently used
         for (u32 way = 0; way < CACHE_WAYS; ++way) {
             if (!(lru & (1 << way))) {
@@ -181,6 +220,17 @@ private:
         // All recently used, pick way 0
         return 0;
     }
+
+#ifdef FASTINTERP_RECOMPILER
+    void Release(size_t i) {
+        if (tags_[i] != INVALID_TAG && blocks_[i]->IsCompiled()) {
+            releaser_(releaser_context_, blocks_[i]);
+        }
+    }
+
+    void (*releaser_)(void* context, BasicBlock* block) = nullptr;
+    void* releaser_context_ = nullptr;
+#endif
 
     // Tags hold the full PC, so a match needs no start_pc re-check. Split from
     // the blocks (structure-of-arrays): a 4-way set probe touches one cache

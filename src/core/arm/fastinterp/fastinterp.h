@@ -23,10 +23,17 @@ class SVCContext;
 
 namespace Core::FastInterp {
 
+#ifdef FASTINTERP_RECOMPILER
+namespace Wasm {
+class Recompiler;
+}
+#endif
+
 class ARM_FastInterp final : public ARM_Interface {
 public:
+    /// With `recompile`, the code that runs often is compiled, where there is a recompiler for it
     ARM_FastInterp(Core::System& system, Memory::MemorySystem& memory, u32 id,
-                   std::shared_ptr<Core::Timing::Timer> timer);
+                   std::shared_ptr<Core::Timing::Timer> timer, bool recompile = false);
     ~ARM_FastInterp() override;
 
     void Run() override;
@@ -69,6 +76,17 @@ private:
 
     /// Decode a basic block into a pre-allocated block
     void DecodeBlockInto(BasicBlock* block, u32 pc);
+
+#ifdef FASTINTERP_RECOMPILER
+    /// The block at pc, decoded if the cache doesn't hold it, or nullptr if nothing is mapped there
+    BasicBlock* FindBlock(u32 pc);
+    /// Same for the one at the PC, that follows this one
+    BasicBlock* FindNextBlock(BasicBlock* block);
+
+    /// Called by compiled code when a group of chained blocks has as many as it can: flushes their
+    /// ticks to the timer. Returns 0 to go on with another group, or Wasm::STOP.
+    static u32 EndGroup(void* context, u32 progress);
+#endif
 
     /// Fuse the just-decoded compare/test at pc with a following conditional
     /// branch (ARM also fuses ADD+CMP+Bcc). On success, rewrites inst into a
@@ -134,6 +152,10 @@ private:
     std::unique_ptr<Kernel::SVCContext> svc_context_;
 
     bool halted_{false};
+
+#ifdef FASTINTERP_RECOMPILER
+    std::unique_ptr<Wasm::Recompiler> recompiler_;
+#endif
 
     FusionStats fusion_stats_;
 

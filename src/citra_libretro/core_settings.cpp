@@ -912,7 +912,7 @@ void RegisterCoreOptions(void) {
 
 static void ParseCpuOptions(void) {
     Settings::values.use_cpu_jit =
-#if defined(IOS) || defined(__EMSCRIPTEN__)
+#ifdef IOS
         false;
 #else
         LibRetro::FetchVariable(config::cpu::use_cpu_jit, config::enabled) == config::enabled;

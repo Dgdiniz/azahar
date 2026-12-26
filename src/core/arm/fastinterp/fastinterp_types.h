@@ -9,6 +9,11 @@
 #include "common/common_types.h"
 #include "core/arm/fastinterp/fastinterp_flags.h"
 
+// In a web page, the blocks that run often are compiled (see wasm/recompiler.h)
+#ifdef __EMSCRIPTEN__
+#define FASTINTERP_RECOMPILER 1
+#endif
+
 namespace Core::FastInterp {
 
 // ============================================================================
@@ -452,6 +457,11 @@ enum class Opcode : u16 {
     // inst_size and ticks are 0 (the following real instruction carries both).
     PcSetup,
 
+#ifdef FASTINTERP_RECOMPILER
+    // Takes the place of the first instruction of a block that was compiled
+    Compiled,
+#endif
+
     OpcodeCount
 };
 
@@ -594,6 +604,14 @@ constexpr u16 BLOCK_FLAG_REOPTIMIZED = 0x04; // Block has been reoptimized
 /// Threshold for considering a block "hot" (frequently executed)
 constexpr u32 HOT_BLOCK_THRESHOLD = 1000;
 
+#ifdef FASTINTERP_RECOMPILER
+constexpr u16 BLOCK_FLAG_QUEUED = 0x08;   // Block waits to be compiled
+constexpr u16 BLOCK_FLAG_COMPILED = 0x10; // Block is part of compiled code
+
+/// How many times a block runs before it's compiled
+constexpr u32 COMPILE_THRESHOLD = 300;
+#endif
+
 /// Basic block of decoded instructions
 struct BasicBlock {
     u32 start_pc;   // Starting PC of this block
@@ -608,6 +626,12 @@ struct BasicBlock {
     // Chain target for block chaining (kept in the header so the chain fast
     // path and the other hot header fields share a cache line)
     BasicBlock* chain_target; // Next block for chaining
+
+#ifdef FASTINTERP_RECOMPILER
+    u32 run_limit;       // The recompiler is told when exec_count gets here
+    u32 entry;           // Of Opcode::Compiled: the function, as an index in the page's table
+    Opcode first_opcode; // And the opcode it took the place of
+#endif
 
     // Decoded instructions (inline for cache locality)
     std::array<DecodedInst, MAX_BLOCK_SIZE> instructions;
@@ -630,6 +654,23 @@ struct BasicBlock {
     void SetReoptimized() {
         flags |= BLOCK_FLAG_REOPTIMIZED;
     }
+#ifdef FASTINTERP_RECOMPILER
+    bool IsQueued() const {
+        return flags & BLOCK_FLAG_QUEUED;
+    }
+    void SetQueued(bool queued) {
+        flags = (flags & ~BLOCK_FLAG_QUEUED) | (queued ? BLOCK_FLAG_QUEUED : 0);
+    }
+    bool IsCompiled() const {
+        return flags & BLOCK_FLAG_COMPILED;
+    }
+    void SetCompiled(bool compiled) {
+        flags = (flags & ~BLOCK_FLAG_COMPILED) | (compiled ? BLOCK_FLAG_COMPILED : 0);
+    }
+    Opcode FirstOpcode() const {
+        return instructions[0].opcode == Opcode::Compiled ? first_opcode : instructions[0].opcode;
+    }
+#endif
 };
 
 // ============================================================================

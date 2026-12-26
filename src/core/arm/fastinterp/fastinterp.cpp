@@ -11,6 +11,9 @@
 #include "common/logging/log.h"
 #include "core/arm/dynarmic/arm_tick_counts.h"
 #include "core/arm/fastinterp/fastinterp.h"
+#ifdef __EMSCRIPTEN__
+#include "core/arm/fastinterp/wasm/recompiler.h"
+#endif
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/kernel/svc.h"
@@ -46,7 +49,8 @@ static Integer ToInteger(Float value) {
 #endif
 
 ARM_FastInterp::ARM_FastInterp(Core::System& system, Memory::MemorySystem& memory, u32 id,
-                               std::shared_ptr<Core::Timing::Timer> timer)
+                               std::shared_ptr<Core::Timing::Timer> timer,
+                               [[maybe_unused]] bool recompile)
     : ARM_Interface(id, timer), memory_(memory),
       svc_context_(std::make_unique<Kernel::SVCContext>(system)) {
     LOG_INFO(Core_ARM11, "FastInterp ARM interpreter created for core {}", id);
@@ -57,6 +61,12 @@ ARM_FastInterp::ARM_FastInterp(Core::System& system, Memory::MemorySystem& memor
     state_.fpexc = 0;
     state_.thumb_mode = false;
     state_.page_pointers = empty_page_table; // Never null
+#ifdef FASTINTERP_RECOMPILER
+    recompiler_ =
+        std::make_unique<Wasm::Recompiler>(recompile, state_, cache_, memory_, EndGroup, this);
+    // Unrolled loops leave a time slice elsewhere than compiled code does
+    disable_reoptimization_ = true;
+#endif
 }
 
 ARM_FastInterp::~ARM_FastInterp() = default;
@@ -81,8 +91,53 @@ void ARM_FastInterp::LogUnhandledInstruction(u32 pc) {
               pc, raw, state_.thumb_mode, GetCPSR());
 }
 
+#ifdef FASTINTERP_RECOMPILER
+BasicBlock* ARM_FastInterp::FindBlock(u32 pc) {
+    if (!state_.page_pointers[pc >> FASTINTERP_PAGE_BITS]) {
+        return nullptr;
+    }
+    bool cache_hit;
+    BasicBlock* block = cache_.LookupOrAllocate(pc, cache_hit);
+    if (cache_hit && block->IsThumb() == state_.thumb_mode) {
+        return block;
+    }
+    if (block->IsCompiled()) {
+        recompiler_->Release(block);
+    }
+    DecodeBlockInto(block, pc);
+    cache_.MarkCode(block->start_pc, block->end_pc);
+    return block;
+}
+
+BasicBlock* ARM_FastInterp::FindNextBlock(BasicBlock* block) {
+    const u32 pc = state_.PC();
+    for (BasicBlock* next : {block, block->chain_target}) {
+        if (next && next->start_pc == pc && next->IsThumb() == state_.thumb_mode &&
+            next->inst_count > 0) {
+            return next;
+        }
+    }
+    const u32 block_pc = block->start_pc;
+    BasicBlock* next = FindBlock(pc);
+    // The cache may have made room by discarding the block that has just ended
+    if (!block->chain_target && block->start_pc == block_pc) {
+        block->chain_target = next;
+    }
+    return next;
+}
+
+u32 ARM_FastInterp::EndGroup(void* context, u32 progress) {
+    ARM_FastInterp& self = *static_cast<ARM_FastInterp*>(context);
+    self.timer->AddTicks(progress & Wasm::TICK_MASK);
+    return self.halted_ || self.timer->GetDowncount() <= 0 ? Wasm::STOP : 0;
+}
+#endif
+
 void ARM_FastInterp::Run() {
     halted_ = false;
+#ifdef FASTINTERP_RECOMPILER
+    recompiler_->NextSlice();
+#endif
 
     // Run until the timer slice is exhausted, flushing ticks to the timer per block so the
     // downcount stays live. This mirrors Dynarmic (which flushes incrementally via its
@@ -108,6 +163,11 @@ void ARM_FastInterp::Run() {
         BasicBlock* block = cache_.LookupOrAllocate(pc, cache_hit);
         if (cache_hit && block->IsThumb() != state_.thumb_mode) {
             cache_hit = false; // Cached block is for wrong mode, re-decode
+#ifdef FASTINTERP_RECOMPILER
+            if (block->IsCompiled()) {
+                recompiler_->Release(block);
+            }
+#endif
         }
         if (!cache_hit) {
             DecodeBlockInto(block, pc);
@@ -149,6 +209,11 @@ void ARM_FastInterp::Step() {
         // Create a single-instruction block for stepping
         bool was_hit;
         block = cache_.LookupOrAllocate(pc, was_hit);
+#ifdef FASTINTERP_RECOMPILER
+        if (block->IsCompiled()) {
+            recompiler_->Release(block);
+        }
+#endif
         block->inst_count = 0;
 
         u32 inst = ReadMemory32(pc);
@@ -548,6 +613,9 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
         // PC-source elimination
         HANDLER(LdrLit),
         HANDLER(PcSetup),
+#ifdef FASTINTERP_RECOMPILER
+        HANDLER(Compiled),
+#endif
     };
 #undef HANDLER
 
@@ -562,6 +630,9 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
     // Block chaining: limit chains to ensure timers/interrupts are checked
     constexpr u32 MAX_CHAINS = 16;
     u32 chain_count = 0;
+#ifdef FASTINTERP_RECOMPILER
+    BasicBlock* next_block;
+#endif
 
     // PC lives in this local (register-allocated); state_.regs[15] is not kept
     // current inside a block. That's safe because decode guarantees no handler
@@ -807,9 +878,49 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
 #include "handlers/fused.inc"
     // clang-format on
 
+#ifdef FASTINTERP_RECOMPILER
+handle_Compiled: {
+    const u32 result =
+        Wasm::Recompiler::Run(block, (chain_count << Wasm::TICK_BITS) + static_cast<u32>(executed));
+    local_pc = state_.regs[15];
+    executed = result & Wasm::TICK_MASK;
+    if (result & Wasm::STOP) {
+        goto done;
+    }
+    chain_count = (result >> Wasm::TICK_BITS) & Wasm::CHAIN_MASK;
+    if (result & Wasm::HAND_OVER) {
+        block = recompiler_->ResumeBlock();
+        inst = recompiler_->ResumeInst();
+        goto* dispatch_table[static_cast<size_t>(inst->opcode)];
+    }
+    next_block = FindBlock(local_pc);
+    goto run_next_block;
+}
+#endif
+
 chain:
     SYNC_PC();
 
+#ifdef FASTINTERP_RECOMPILER
+    // The next block is decoded here if need be. How many blocks a group has must depend on the
+    // program alone, and not on what the cache has kept: compiled code has as many.
+    static_assert(MAX_CHAINS == Wasm::MAX_CHAINS);
+    if (chain_count < MAX_CHAINS) {
+        chain_count++;
+        if (++block->exec_count == block->run_limit) {
+            recompiler_->NoteRuns(block);
+        }
+        next_block = FindNextBlock(block);
+    run_next_block:
+        if (next_block != nullptr) {
+            block = next_block;
+            inst = block->instructions.data();
+            if (block->inst_count > 0) {
+                goto* dispatch_table[static_cast<size_t>(inst->opcode)];
+            }
+        }
+    }
+#else
     // Try to chain to the next block instead of returning to Run()
     if (chain_count < MAX_CHAINS) {
         u32 next_pc = local_pc;
@@ -855,10 +966,16 @@ chain:
             }
         }
     }
+#endif
 
 done:
     SYNC_PC();
     block->exec_count++;
+#ifdef FASTINTERP_RECOMPILER
+    if (block->exec_count == block->run_limit) {
+        recompiler_->NoteRuns(block);
+    }
+#endif
     // Track and reoptimize hot block when threshold is first reached. The chain
     // paths increment exec_count without this check, so a self-chaining block
     // strides past the exact threshold - compare with >= (IsHot() prevents
@@ -1028,6 +1145,9 @@ u32 ARM_FastInterp::ReadMemory32(u32 addr) {
 // ============================================================================
 
 void ARM_FastInterp::ClearInstructionCache() {
+#ifdef FASTINTERP_RECOMPILER
+    recompiler_->ReleaseAll();
+#endif
     cache_.Clear();
 }
 

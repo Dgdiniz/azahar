@@ -645,6 +645,12 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
             cpu_cores.push_back(std::make_shared<ARM_Dynarmic>(
                 *this, *memory, i, timing->GetTimer(i), *exclusive_monitor));
         }
+#elif defined(__EMSCRIPTEN__) && defined(HAVE_FASTINTERP)
+        // It has a recompiler of its own for a web page
+        for (u32 i = 0; i < num_cores; ++i) {
+            cpu_cores.push_back(std::make_shared<FastInterp::ARM_FastInterp>(
+                *this, *memory, i, timing->GetTimer(i), true));
+        }
 #else
         for (u32 i = 0; i < num_cores; ++i) {
             cpu_cores.push_back(

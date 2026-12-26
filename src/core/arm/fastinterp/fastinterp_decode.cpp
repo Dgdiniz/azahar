@@ -1336,6 +1336,9 @@ void ARM_FastInterp::DecodeBlockInto(BasicBlock* block, u32 pc) {
     // EndBlock terminator appended below (DISPATCH has no bounds check).
     while (!end_block && block->inst_count < MAX_BLOCK_SIZE - 1) {
         DecodedInst& inst = block->instructions[block->inst_count];
+        // The decoders set the fields their instruction has. What another block left in the
+        // others must not be read: a stale rd of 15 would end this block here.
+        std::memset(&inst, 0, sizeof(inst));
 
         if (state_.thumb_mode) {
             u16 thumb_inst = ReadMemory16(current_pc);

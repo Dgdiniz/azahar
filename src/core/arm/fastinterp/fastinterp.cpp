@@ -135,6 +135,8 @@ void ARM_FastInterp::Step() {
         block->inst_count = 0;
 
         u32 inst = ReadMemory32(pc);
+        // As in DecodeBlockInto
+        std::memset(&block->instructions[0], 0, sizeof(DecodedInst));
         DecodeARM(inst, pc, block->instructions[0]);
         u16 slot = 0;
         // Resolve PC-source reads (fold to constants or PcSetup prefix),

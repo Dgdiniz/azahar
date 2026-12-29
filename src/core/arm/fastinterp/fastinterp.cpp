@@ -894,6 +894,10 @@ handle_Compiled: {
         goto* dispatch_table[static_cast<size_t>(inst->opcode)];
     }
     next_block = FindBlock(local_pc);
+    if (next_block && next_block->instructions[0].opcode == Opcode::Compiled) {
+        // It was compiled, and the code that has just ended did not find it
+        recompiler_->PutInTable(next_block);
+    }
     goto run_next_block;
 }
 #endif

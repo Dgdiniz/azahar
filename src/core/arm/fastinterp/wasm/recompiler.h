@@ -40,6 +40,12 @@ public:
     static u32 Run(const BasicBlock* block, u32 progress) {
         return reinterpret_cast<u32 (*)(u32)>(static_cast<uintptr_t>(block->entry))(progress);
     }
+    /// Gives a block's code its place in the table other code finds it by. There are fewer places
+    /// than addresses, so two blocks may want the same one: the last one that was missed has it.
+    void PutInTable(const BasicBlock* block) {
+        EntryFor(entries.get(), block->start_pc) = {block->start_pc, block->entry};
+    }
+
     /// Where the interpreter goes on after HAND_OVER
     BasicBlock* ResumeBlock() const {
         return processor.resume_block;

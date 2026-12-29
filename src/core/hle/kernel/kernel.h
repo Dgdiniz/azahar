@@ -370,9 +370,8 @@ public:
         return memory_mode;
     }
 
-    void SetRunning804MHz(bool enable) {
-        running_804MHz = enable;
-    }
+    /// Runs the CPU cores at the 804MHz of a New 3DS, for the titles that ask for it, or at 268MHz.
+    void SetRunning804MHz(bool enable);
 
     bool GetRunning804MHz() const {
         return running_804MHz;

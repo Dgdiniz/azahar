@@ -232,13 +232,18 @@ public:
         s64 executed_ticks = 0;
         u64 idled_cycles = 0;
 
-        // Stores a scaling for the internal clockspeed. Changing this number results in
-        // under/overclocking the guest cpu
-        double cpu_clock_scale = 1.0;
+        // The speed of the guest cpu, as a percentage of the rate ticks are counted at. Changing
+        // this number results in under/overclocking it
+        u64 cpu_clock_percentage = 100;
+        // What the instructions run so far have taken beyond the ticks counted. A whole tick is
+        // cpu_clock_percentage of these.
+        u64 uncounted = 0;
 
         template <class Archive>
         void serialize(Archive& ar, const unsigned int) {
             MoveEvents();
+            // Not in the state: dropped here too, so that going on from it is the same as loading it
+            uncounted = 0;
             ar & event_queue;
             ar & event_fifo_id;
             ar & slice_length;
@@ -281,6 +286,12 @@ public:
      */
     void UpdateClockSpeed(u32 cpu_clock_percentage);
 
+    /**
+     * Sets how many times BASE_CLOCK_RATE_ARM11 the CPU cores run at. The system tick and the
+     * events go on at that rate, as on the console.
+     */
+    void SetClockMultiplier(u32 multiplier);
+
     std::chrono::microseconds GetGlobalTimeUs() const;
 
     std::shared_ptr<Timer> GetTimer(std::size_t cpu_id);
@@ -298,8 +309,12 @@ private:
     // elements remain stable regardless of rehashes/resizing.
     std::unordered_map<std::string, TimingEventType> event_types = {};
 
+    void ApplyClockSpeed();
+
     std::vector<std::shared_ptr<Timer>> timers;
     Timer* current_timer = nullptr;
+    u32 clock_percentage = 100;
+    u32 clock_multiplier = 1;
 
     // When true, the event queue can't be modified. Used while deserializing to workaround
     // destructor side effects.

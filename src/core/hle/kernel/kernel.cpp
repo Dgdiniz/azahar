@@ -181,6 +181,11 @@ void KernelSystem::ResetThreadIDs() {
     next_thread_id = 0;
 }
 
+void KernelSystem::SetRunning804MHz(bool enable) {
+    running_804MHz = enable;
+    timing.SetClockMultiplier(enable ? 3 : 1);
+}
+
 void KernelSystem::UpdateCPUAndMemoryState(u64 title_id, MemoryMode memory_mode,
                                            New3dsHwCapabilities n3ds_hw_cap) {
     if (Settings::values.is_new_3ds) {
@@ -259,6 +264,8 @@ void KernelSystem::serialize(Archive& ar, const unsigned int) {
             SetCurrentProcess(stored_processes[current_cpu->GetID()]);
         }
         timing.SetCurrentTimer(current_cpu->GetID());
+        // The timers read from the state are new ones, at 268MHz and with no change of speed
+        SetRunning804MHz(running_804MHz);
     }
 }
 SERIALIZE_IMPL(KernelSystem)

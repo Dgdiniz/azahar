@@ -44,8 +44,18 @@ s64 Timing::GenerateBaseTicks() {
 }
 
 void Timing::UpdateClockSpeed(u32 cpu_clock_percentage) {
+    clock_percentage = cpu_clock_percentage;
+    ApplyClockSpeed();
+}
+
+void Timing::SetClockMultiplier(u32 multiplier) {
+    clock_multiplier = multiplier;
+    ApplyClockSpeed();
+}
+
+void Timing::ApplyClockSpeed() {
     for (auto& timer : timers) {
-        timer->cpu_clock_scale = 100.0 / cpu_clock_percentage;
+        timer->cpu_clock_percentage = u64{clock_percentage} * clock_multiplier;
     }
 }
 
@@ -176,7 +186,16 @@ u64 Timing::Timer::GetTicks() const {
 }
 
 void Timing::Timer::AddTicks(u64 ticks) {
-    downcount -= static_cast<u64>(ticks * cpu_clock_scale);
+    // They come a few at a time, so what does not make a whole tick is kept for the next call:
+    // dropped, a short loop would take no time on a faster cpu, and never end.
+    const u64 taken = ticks * 100 + uncounted;
+    // This is called at the end of every few blocks of code. Dividing by a constant is a
+    // multiplication, so the two speeds games run at have theirs.
+    const u64 whole = cpu_clock_percentage == 100   ? taken / 100
+                      : cpu_clock_percentage == 300 ? taken / 300
+                                                    : taken / cpu_clock_percentage;
+    downcount -= whole;
+    uncounted = taken - whole * cpu_clock_percentage;
 }
 
 u64 Timing::Timer::GetIdleTicks() const {

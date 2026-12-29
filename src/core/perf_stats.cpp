@@ -50,12 +50,18 @@ PerfStats::~PerfStats() {
     file.WriteString(stream.str());
 }
 
+// In a browser each look at the clock is a call out of the module, and a title makes system calls by
+// the thousand in every frame: there the time they take is not measured.
 void PerfStats::BeginSVCProcessing() {
+#ifndef __EMSCRIPTEN__
     start_svc_time = Clock::now();
+#endif
 }
 
 void PerfStats::EndSVCProcessing() {
+#ifndef __EMSCRIPTEN__
     accumulated_svc_time += (Clock::now() - start_svc_time);
+#endif
 }
 
 void PerfStats::BeginIPCProcessing() {

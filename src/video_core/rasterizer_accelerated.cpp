@@ -129,9 +129,14 @@ RasterizerAccelerated::VertexArrayInfo RasterizerAccelerated::AnalyzeVertexArray
         vertex_max = regs.pipeline.vertex_offset + regs.pipeline.num_vertices - 1;
     }
 
+    return VertexArrayBetween(vertex_min, vertex_max, stride_alignment);
+}
+
+RasterizerAccelerated::VertexArrayInfo RasterizerAccelerated::VertexArrayBetween(
+    u32 vertex_min, u32 vertex_max, u32 stride_alignment) const {
     const u32 vertex_num = vertex_max - vertex_min + 1;
     u32 vs_input_size = 0;
-    for (const auto& loader : vertex_attributes.attribute_loaders) {
+    for (const auto& loader : regs.pipeline.vertex_attributes.attribute_loaders) {
         if (loader.component_count != 0) {
             const u32 aligned_stride =
                 Common::AlignUp(static_cast<u32>(loader.byte_count), stride_alignment);

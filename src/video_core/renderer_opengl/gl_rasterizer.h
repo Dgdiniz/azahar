@@ -112,11 +112,18 @@ private:
 #ifdef __EMSCRIPTEN__
     /// Does the first of two steps with the vertices uploaded, and prepares the second.
     void WorkVerticesOut(u32 num_vertices);
+
+    /// Whether the buffers still hold the indices, or the vertices, that this draw reads.
+    bool HoldsIndices() const;
+    bool HoldsVertices(const VertexArrayInfo& info) const;
 #endif
 
     /// Setup vertex array for AccelerateDrawBatch
     GLsizeiptr SetupVertexArray(u8* array_ptr, GLintptr buffer_offset, GLuint vs_input_index_min,
                                 GLuint vs_input_index_max);
+
+    /// Gives the attributes that no array has their one value
+    void SetDefaultAttributes();
 
     /// Setup vertex shader for AccelerateDrawBatch
     bool SetupVertexShader();
@@ -139,6 +146,38 @@ private:
 #ifdef __EMSCRIPTEN__
     OGLBuffer worked_out_vertices; // What the first of two steps leaves for the second
     OGLVertexArray worked_out_vao; // VAO for the second step
+
+    // What the vertex and index buffers hold: the arrays of the last draw. A game draws a mesh
+    // more than once in a row, and handing an array to the browser costs more than the draw.
+    // Nothing writes to the console's memory while a command list runs, so within one it is
+    // enough that the registers that say where the arrays are did not change.
+    struct HeldVertices {
+        u64 cmd_list{}; // 0: nothing is held
+        decltype(Pica::PipelineRegs::vertex_attributes) attributes;
+        std::array<u32, 2> registers; // where the program takes each attribute from
+        u32 vertex_min;
+        u32 vertex_max;
+    } held_vertices;
+    struct HeldIndices {
+        u64 cmd_list{};
+        PAddr address;
+        u32 format;
+        u32 count;
+        u32 vertex_min;
+        u32 vertex_max;
+    } held_indices;
+
+    // Where each attribute of hw_vao was last told to read
+    struct AttributePointer {
+        GLint size;
+        GLenum type;
+        GLsizei stride;
+        GLintptr offset;
+
+        bool operator==(const AttributePointer&) const = default;
+    };
+    std::array<AttributePointer, 16> hw_vao_pointers{};
+    bool has_bound_uniforms{};
 #endif
 
     OGLStreamBuffer vertex_buffer;

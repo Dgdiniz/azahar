@@ -514,6 +514,15 @@ GLsizeiptr RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_off
 
     const GLintptr begin = buffer_offset;
     std::array<bool, 16> enable_attributes{};
+#ifdef __EMSCRIPTEN__
+    // Every upload starts at the same place of the buffer, so most draws point where the last did.
+    const auto point_to = [this](u32 input_reg, const AttributePointer& pointer) {
+        if (std::exchange(hw_vao_pointers[input_reg], pointer) != pointer) {
+            glVertexAttribPointer(input_reg, pointer.size, pointer.type, GL_FALSE, pointer.stride,
+                                  reinterpret_cast<GLvoid*>(pointer.offset));
+        }
+    };
+#endif
 
     for (const auto& loader : vertex_attributes.attribute_loaders) {
         if (loader.component_count == 0 || loader.byte_count == 0) {
@@ -555,14 +564,17 @@ GLsizeiptr RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_off
                         const u8* end =
                             WriteAsFloats(vertex_attributes.GetFormat(attribute_index), array_ptr,
                                           data + offset, stride, size, vertex_num);
-                        glVertexAttribPointer(input_reg, size, GL_FLOAT, GL_FALSE, 0,
-                                              reinterpret_cast<GLvoid*>(buffer_offset));
+                        point_to(input_reg, {size, GL_FLOAT, 0, buffer_offset});
                         buffer_offset += end - array_ptr;
                         array_ptr += end - array_ptr;
-                    } else
+                    } else {
+                        point_to(input_reg, {size, type, stride,
+                                             static_cast<GLintptr>(buffer_offset + offset)});
+                    }
+#else
+                    glVertexAttribPointer(input_reg, size, type, GL_FALSE, stride,
+                                          reinterpret_cast<GLvoid*>(buffer_offset + offset));
 #endif
-                        glVertexAttribPointer(input_reg, size, type, GL_FALSE, stride,
-                                              reinterpret_cast<GLvoid*>(buffer_offset + offset));
                     enable_attributes[input_reg] = true;
 
                     offset += vertex_attributes.GetStride(attribute_index);
@@ -591,18 +603,23 @@ GLsizeiptr RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_off
             }
             hw_vao_enabled_attributes[i] = enable_attributes[i];
         }
+    }
+    SetDefaultAttributes();
 
-        if (vertex_attributes.IsDefaultAttribute(i)) {
+    return buffer_offset - begin;
+}
+
+void RasterizerOpenGL::SetDefaultAttributes() {
+    for (std::size_t i = 0; i < hw_vao_enabled_attributes.size(); ++i) {
+        if (regs.pipeline.vertex_attributes.IsDefaultAttribute(i)) {
             const u32 reg = regs.vs.GetRegisterForAttribute(i);
-            if (!enable_attributes[reg]) {
+            if (!hw_vao_enabled_attributes[reg]) {
                 const auto& attr = pica.input_default_attributes[i];
                 glVertexAttrib4f(reg, attr.x.ToFloat32(), attr.y.ToFloat32(), attr.z.ToFloat32(),
                                  attr.w.ToFloat32());
             }
         }
     }
-
-    return buffer_offset - begin;
 }
 
 bool RasterizerOpenGL::SetupVertexShader() {
@@ -681,7 +698,14 @@ void RasterizerOpenGL::WorkVerticesOut(u32 num_vertices) {
 bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed,
                                                    [[maybe_unused]] bool in_two_steps) {
     const GLenum primitive_mode = MakePrimitiveMode(regs.pipeline.triangle_topology);
+#ifdef __EMSCRIPTEN__
+    const bool holds_indices = is_indexed && HoldsIndices();
+    const auto vertex_array_info =
+        holds_indices ? VertexArrayBetween(held_indices.vertex_min, held_indices.vertex_max)
+                      : AnalyzeVertexArray(is_indexed);
+#else
     const auto vertex_array_info = AnalyzeVertexArray(is_indexed);
+#endif
 
     if (vertex_array_info.Invalid()) {
         // Do not draw anything if the vertex array is invalid.
@@ -699,11 +723,30 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed,
 
     u8* buffer_ptr;
     GLintptr buffer_offset;
-    std::tie(buffer_ptr, buffer_offset, std::ignore) = vertex_buffer.Map(
-        vertex_array_info.vs_input_size * (VERTEX_BUFFER_SIZE / VERTEX_INPUT_LIMIT), 4);
-    vertex_buffer.Unmap(SetupVertexArray(buffer_ptr, buffer_offset,
-                                         vertex_array_info.vs_input_index_min,
-                                         vertex_array_info.vs_input_index_max));
+#ifdef __EMSCRIPTEN__
+    if (HoldsVertices(vertex_array_info)) {
+        state.draw.vertex_array = hw_vao.handle;
+        state.Apply();
+        SetDefaultAttributes();
+    } else
+#endif
+    {
+        std::tie(buffer_ptr, buffer_offset, std::ignore) = vertex_buffer.Map(
+            vertex_array_info.vs_input_size * (VERTEX_BUFFER_SIZE / VERTEX_INPUT_LIMIT), 4);
+        vertex_buffer.Unmap(SetupVertexArray(buffer_ptr, buffer_offset,
+                                             vertex_array_info.vs_input_index_min,
+                                             vertex_array_info.vs_input_index_max));
+#ifdef __EMSCRIPTEN__
+        held_vertices = {
+            .cmd_list = pica.RunningCmdList(),
+            .attributes = regs.pipeline.vertex_attributes,
+            .registers = {regs.vs.input_attribute_to_register_map_low,
+                          regs.vs.input_attribute_to_register_map_high},
+            .vertex_min = vertex_array_info.vs_input_index_min,
+            .vertex_max = vertex_array_info.vs_input_index_max,
+        };
+#endif
+    }
 
 #ifdef __EMSCRIPTEN__
     if (in_two_steps) {
@@ -741,29 +784,41 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed,
             return false;
         }
 
-        const u8* index_data =
-            memory.GetPhysicalPointer(regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
-                                      regs.pipeline.index_array.offset);
-        std::tie(buffer_ptr, buffer_offset, std::ignore) = index_buffer.Map(index_buffer_size, 4);
+        const PAddr index_address = regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
+                                    regs.pipeline.index_array.offset;
+        const u8* index_data = memory.GetPhysicalPointer(index_address);
 #ifdef __EMSCRIPTEN__
-        // OpenGL ES 3.0 draws without a base vertex: the indices themselves start from the first
-        // vertex uploaded.
-        const auto write_indices = [&](const auto* src) {
-            auto* dst = reinterpret_cast<u16*>(buffer_ptr);
-            for (u32 i = 0; i < regs.pipeline.num_vertices; i++) {
-                dst[i] = static_cast<u16>(src[i] - min_index);
+        if (!holds_indices) {
+            // OpenGL ES 3.0 draws without a base vertex: the indices themselves start from the
+            // first vertex uploaded.
+            std::tie(buffer_ptr, std::ignore, std::ignore) = index_buffer.Map(index_buffer_size, 4);
+            const auto write_indices = [&](const auto* src) {
+                auto* dst = reinterpret_cast<u16*>(buffer_ptr);
+                for (u32 i = 0; i < regs.pipeline.num_vertices; i++) {
+                    dst[i] = static_cast<u16>(src[i] - min_index);
+                }
+            };
+            if (index_u16) {
+                write_indices(reinterpret_cast<const u16*>(index_data));
+            } else {
+                write_indices(index_data);
             }
-        };
-        if (index_u16) {
-            write_indices(reinterpret_cast<const u16*>(index_data));
-        } else {
-            write_indices(index_data);
+            index_buffer.Unmap(index_buffer_size);
+            held_indices = {
+                .cmd_list = pica.RunningCmdList(),
+                .address = index_address,
+                .format = index_u16,
+                .count = regs.pipeline.num_vertices,
+                .vertex_min = min_index,
+                .vertex_max = vertex_array_info.vs_input_index_max,
+            };
         }
-        index_buffer.Unmap(index_buffer_size);
 
+        // Every upload starts the buffer again.
         glDrawRangeElements(primitive_mode, 0, last_index, regs.pipeline.num_vertices,
-                            GL_UNSIGNED_SHORT, reinterpret_cast<const void*>(buffer_offset));
+                            GL_UNSIGNED_SHORT, nullptr);
 #else
+        std::tie(buffer_ptr, buffer_offset, std::ignore) = index_buffer.Map(index_buffer_size, 4);
         std::memcpy(buffer_ptr, index_data, index_buffer_size);
         index_buffer.Unmap(index_buffer_size);
 
@@ -779,6 +834,26 @@ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed,
     }
     return true;
 }
+
+#ifdef __EMSCRIPTEN__
+bool RasterizerOpenGL::HoldsIndices() const {
+    return held_indices.cmd_list != 0 && held_indices.cmd_list == pica.RunningCmdList() &&
+           held_indices.address == regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
+                                       regs.pipeline.index_array.offset &&
+           held_indices.format == (regs.pipeline.index_array.format != 0) &&
+           held_indices.count == regs.pipeline.num_vertices;
+}
+
+bool RasterizerOpenGL::HoldsVertices(const VertexArrayInfo& info) const {
+    return held_vertices.cmd_list != 0 && held_vertices.cmd_list == pica.RunningCmdList() &&
+           held_vertices.vertex_min == info.vs_input_index_min &&
+           held_vertices.vertex_max == info.vs_input_index_max &&
+           held_vertices.registers[0] == regs.vs.input_attribute_to_register_map_low &&
+           held_vertices.registers[1] == regs.vs.input_attribute_to_register_map_high &&
+           std::memcmp(&held_vertices.attributes, &regs.pipeline.vertex_attributes,
+                       sizeof(held_vertices.attributes)) == 0;
+}
+#endif
 
 void RasterizerOpenGL::DrawTriangles() {
     if (vertex_batch.empty())
@@ -922,6 +997,9 @@ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
         curr_shader_manager->ApplyTo(state, accurate_mul);
         state.Apply();
 
+#ifdef __EMSCRIPTEN__
+        held_vertices.cmd_list = 0; // written over below
+#endif
         std::size_t max_vertices = 3 * (VERTEX_BUFFER_SIZE / (3 * sizeof(HardwareVertex)));
         for (std::size_t base_vertex = 0; base_vertex < vertex_batch.size();
              base_vertex += max_vertices) {
@@ -1403,18 +1481,27 @@ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
     const auto [uniforms, offset, invalidate] =
         uniform_buffer.Map(uniform_size, uniform_buffer_alignment);
 
+    const auto bind_block = [&](GLuint binding, std::size_t size) {
+#ifdef __EMSCRIPTEN__
+        // Every upload has all the blocks, at the same places of the buffer.
+        if (has_bound_uniforms) {
+            return;
+        }
+#endif
+        glBindBufferRange(GL_UNIFORM_BUFFER, binding, uniform_buffer.GetHandle(),
+                          offset + used_bytes, size);
+    };
+
     if (vs_data_dirty || invalidate) {
         std::memcpy(uniforms + used_bytes, &vs_data, sizeof(vs_data));
-        glBindBufferRange(GL_UNIFORM_BUFFER, UniformBindings::VSData, uniform_buffer.GetHandle(),
-                          offset + used_bytes, sizeof(vs_data));
+        bind_block(UniformBindings::VSData, sizeof(vs_data));
         vs_data_dirty = false;
         used_bytes += uniform_size_aligned_vs;
     }
 
     if (fs_data_dirty || invalidate) {
         std::memcpy(uniforms + used_bytes, &fs_data, sizeof(fs_data));
-        glBindBufferRange(GL_UNIFORM_BUFFER, UniformBindings::FSData, uniform_buffer.GetHandle(),
-                          offset + used_bytes, sizeof(fs_data));
+        bind_block(UniformBindings::FSData, sizeof(fs_data));
         fs_data_dirty = false;
         used_bytes += uniform_size_aligned_fs;
     }
@@ -1423,13 +1510,15 @@ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
         VSPicaUniformData vs_uniforms;
         vs_uniforms.SetFromRegs(pica.vs_setup);
         std::memcpy(uniforms + used_bytes, &vs_uniforms, sizeof(vs_uniforms));
-        glBindBufferRange(GL_UNIFORM_BUFFER, UniformBindings::VSPicaData,
-                          uniform_buffer.GetHandle(), offset + used_bytes, sizeof(vs_uniforms));
+        bind_block(UniformBindings::VSPicaData, sizeof(vs_uniforms));
         pica.vs_setup.uniforms_dirty = false;
         used_bytes += uniform_size_aligned_vs_pica;
     }
 
     uniform_buffer.Unmap(used_bytes);
+#ifdef __EMSCRIPTEN__
+    has_bound_uniforms = true;
+#endif
 }
 
 } // namespace OpenGL

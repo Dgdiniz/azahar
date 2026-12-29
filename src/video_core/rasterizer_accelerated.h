@@ -64,6 +64,10 @@ protected:
     /// Retrieve the range and the size of the input vertex
     VertexArrayInfo AnalyzeVertexArray(bool is_indexed, u32 stride_alignment = 1);
 
+    /// The same, for a draw whose first and last vertices are known
+    VertexArrayInfo VertexArrayBetween(u32 vertex_min, u32 vertex_max,
+                                       u32 stride_alignment = 1) const;
+
 protected:
     Memory::MemorySystem& memory;
     Pica::PicaCore& pica;

@@ -122,6 +122,12 @@ public:
 
     void ProcessCmdList(PAddr list, u32 size);
 
+    /// A number of its own for each command list, while it runs; 0 when none does. Nothing else
+    /// writes to the console's memory meanwhile.
+    u64 RunningCmdList() const {
+        return running_cmd_list;
+    }
+
     /// Draws to a render target that are not carried out (VideoCore::RightEyeDisabler).
     struct SkippedDraws {
         PAddr color_buffer{};
@@ -438,6 +444,8 @@ private:
     GeometryPipeline geometry_pipeline;
     PrimitiveAssembler primitive_assembler;
     CommandList cmd_list;
+    u64 running_cmd_list{};
+    u64 num_cmd_lists{};
     std::unique_ptr<ShaderEngine> shader_engine;
 };
 

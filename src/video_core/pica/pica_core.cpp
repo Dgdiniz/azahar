@@ -257,6 +257,7 @@ static constexpr std::array<u32, 16> ExpandBitsToBytes = {
 void PicaCore::ProcessCmdList(PAddr list, u32 size) [[hot]] {
     const u8* head = memory.GetPhysicalPointer(list);
     cmd_list.Reset(list, head, size);
+    running_cmd_list = ++num_cmd_lists;
 
     bool stop_requested = false;
     bool skip_fast_path = false;
@@ -361,6 +362,7 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size) [[hot]] {
             }
         }
     }
+    running_cmd_list = 0;
 }
 
 static bool any_byte_match(u32 a, u32 b) {
